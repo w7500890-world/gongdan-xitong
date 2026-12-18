@@ -6,13 +6,13 @@
 
 | 入口 | 默认地址 | 认证方式 |
 | --- | --- | --- |
-| 工单支持 | `/tickets/` | Sub2API 用户令牌，在服务端调用 `/api/v1/auth/me` 核验 |
+| 工单支持 | `/tickets/` | 仅允许同源 Sub2API 自定义菜单 iframe，服务端通过 `/api/v1/auth/me` 核验用户令牌 |
 | 工单管理 | `/tickets/admin/` | 独立员工账号，路径可在后台调整 |
 | 健康检查 | `/tickets/healthz` | 仅检查服务与数据库，不返回业务数据 |
 
 ## 快速部署
 
-已有 Sub2API 和宿主机 Nginx，使用支持 `--wait` 的 Docker Compose。以下命令在 Linux 项目目录执行；私有仓库需要提前配置 Git 读取权限。
+已有 Sub2API 和宿主机 Nginx，使用支持 `--wait` 的 Docker Compose。以下命令在 Linux 项目目录执行。仓库已公开，克隆和后台拉取更新均不需要 GitHub 凭据。
 
 ```bash
 umask 077
@@ -32,6 +32,8 @@ curl -fsS http://127.0.0.1:8787/tickets/healthz
 ```
 
 按[手册](docs/operations.md)将 [Nginx 片段](deploy/sub2api-tickets.conf) 引入 **Sub2API 所在的 HTTPS server**，配置注销镜像，再把用户菜单指向 `https://api.example.com/tickets/`。内建账号 `admin` 的初始密码就是自己的 `ADMIN_PASSWORD`，仓库不提供通用密码。
+
+正式客户端不提供独立页面。请在 Sub2API 自定义菜单中隐藏「在新窗口打开」按钮。用浏览器直访 `/tickets/` 或复制带参数的菜单地址到新窗口，预期返回 `403`。管理员仍能直接打开后台登录；监控探针使用 `/tickets/healthz`。
 
 已有生产数据时，请先核对项目名、卷及备份，勿重新初始化。需要连同 Sub2API、PostgreSQL、Redis 和 Nginx 一起安装时使用 [完整编排](compose.stack.yaml)。不要同时启动两份编排占用同一端口。
 

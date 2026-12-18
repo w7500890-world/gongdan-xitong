@@ -208,6 +208,27 @@ test('the admin default migrates untouched desk entries but preserves custom pat
   assert.equal(new Entry(store.db).path,'/tickets/desk/')
 })
 
+test('customer HTML rejects direct and cross-site navigations even with a copied menu URL',async t=>{
+  const f=await fixture(true)
+  t.after(f.close)
+  const query='?ui_mode=embedded&token=alice&user_id=1&src_url=https://example.test/custom/test'
+  for(const suffix of ['', '/', query, '/'+query]){
+    for(const [dest,site] of [['document','none'],['document','same-origin'],['iframe','cross-site'],['iframe','same-site'],['empty','same-origin']]) {
+      const denied=await fetch(f.clientURL+suffix,{redirect:'manual',headers:{'sec-fetch-dest':dest,'sec-fetch-site':site}})
+      assert.equal(denied.status,403)
+      assert.equal(denied.headers.get('cache-control'),'no-store')
+      assert.equal(denied.headers.get('location'),null)
+      assert.doesNotMatch(await denied.text(),/alice|<script/)
+    }
+  }
+  assert.equal((await fetch(f.clientURL+'/')).status,403)
+  const frame=await fetch(f.clientURL+'/',{headers:{'sec-fetch-dest':'iframe','sec-fetch-site':'same-origin'}})
+  assert.equal(frame.status,200)
+  assert.match(await frame.text(),/data-menu-only="true"/)
+  assert.equal((await fetch(f.clientURL+'/healthz')).status,200)
+  assert.equal(f.verifications(),0)
+})
+
 test('only same-origin iframe navigations may frame the unified desk, even after a path change', async t=>{
   const f = await fixture(true)
   t.after(f.close)

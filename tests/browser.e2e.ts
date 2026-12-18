@@ -1,7 +1,41 @@
 import test from 'node:test'
 import { createServer } from 'node:http'
-import { chromium, expect } from '@playwright/test'
+import { chromium, expect, type Page } from '@playwright/test'
 import { fixture, listen } from './fixture.ts'
+
+async function openMenu(tab:Page, url:string, parent='/custom/tickets', frameClass='custom-embed-frame') {
+  const host=new URL(parent,url).href
+  await tab.route(host,r=>r.fulfill({contentType:'text/html',body:`<!doctype html><body style="margin:0"><iframe class="${frameClass}" style="border:0;width:100%;height:100dvh;display:block" src="${url.replaceAll('&','&amp;')}"></iframe>`}),{times:1})
+  await tab.goto(host)
+  return tab.frames()[1]
+}
+
+test('only the Sub2API menu can mount the client; direct links never read customer data',async t=>{
+  const f=await fixture(true)
+  t.after(f.close)
+  const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome'})
+  t.after(()=>browser.close())
+  const tab=await browser.newPage()
+  await tab.addInitScript(()=>localStorage.setItem('auth_token','alice'))
+  const url=f.clientURL+'/?token=alice&ui_mode=embedded&src_url='+encodeURIComponent(new URL('/custom/tickets',f.clientURL).href)
+  for(const direct of [f.clientURL+'/',url]){
+    expect((await tab.goto(direct))?.status()).toBe(403)
+    await expect(tab.locator('#app,script')).toHaveCount(0)
+  }
+  const dashboard=await openMenu(tab,url,'/dashboard')
+  await expect(dashboard.locator('#app')).toContainText('Sub2API')
+  const other=await openMenu(tab,url,'/custom/tickets','plain')
+  await expect(other.locator('#app')).toContainText('Sub2API')
+  expect(f.verifications()).toBe(0)
+  const allowed=await openMenu(tab,url)
+  await expect(allowed.locator('.workspace .ticket-list')).toBeVisible()
+  expect(allowed.url()).toBe(f.clientURL+'/')
+  const popup=tab.waitForEvent('popup')
+  await tab.evaluate(url=>{window.open(url,'_blank','noopener,noreferrer')},url)
+  const standalone=await popup
+  await expect(standalone.locator('body')).toContainText('Sub2API')
+  await expect(standalone.locator('#app,script')).toHaveCount(0)
+})
 
 test('menu token must pass first; failures do not load tickets or fall back to another stored identity',async t=>{
   const f=await fixture(true)
@@ -12,17 +46,17 @@ test('menu token must pass first; failures do not load tickets or fall back to a
   const calls:string[]=[]
   await page.addInitScript(()=>localStorage.setItem('auth_token','bob'))
   page.on('request',r=>{const p=new URL(r.url()).pathname;if(p.includes('/api/')) calls.push(p)})
-  await page.goto(f.clientURL+'/?token=invalid')
-  await expect(page.locator('.gate')).toBeVisible()
+  const invalid=await openMenu(page,f.clientURL+'/?token=invalid')
+  await expect(invalid.locator('.gate')).toBeVisible()
   expect(calls).toEqual(['/tickets/api/session'])
-  await page.goto(f.clientURL+'/?token=alice&user_id=1')
-  await expect(page.locator('.workspace .ticket-list')).toBeVisible()
+  const frame=await openMenu(page,f.clientURL+'/?token=alice&user_id=1')
+  await expect(frame.locator('.workspace .ticket-list')).toBeVisible()
   expect(calls.slice(1,3)).toEqual(['/tickets/api/session','/tickets/api/tickets'])
-  expect(page.url()).toBe(f.clientURL+'/')
+  expect(frame.url()).toBe(f.clientURL+'/')
   f.revoked.add('alice')
-  await page.getByRole('button',{name:'刷新'}).click()
-  await expect(page.locator('.gate')).toBeVisible()
-  await expect(page.locator('.workspace')).toHaveCount(0)
+  await frame.getByRole('button',{name:'刷新'}).click()
+  await expect(frame.locator('.gate')).toBeVisible()
+  await expect(frame.locator('.workspace')).toHaveCount(0)
 })
 
 test('no token, ambiguous credentials and mismatched menu identities never open the workspace',async t=>{
@@ -33,20 +67,20 @@ test('no token, ambiguous credentials and mismatched menu identities never open 
   const page=await browser.newPage({viewport:{width:360,height:710}})
   const calls:string[]=[]
   page.on('request',r=>{const p=new URL(r.url()).pathname;if(p.includes('/api/')) calls.push(p)})
-  await page.goto(f.clientURL+'/?user_id=1')
-  await expect(page.locator('.gate')).toBeVisible()
-  await page.evaluate(()=>localStorage.setItem('auth_token','bob'))
+  let frame=await openMenu(page,f.clientURL+'/?user_id=1')
+  await expect(frame.locator('.gate')).toBeVisible()
+  await frame.evaluate(()=>localStorage.setItem('auth_token','bob'))
   for (const params of ['token=','token=alice&token=bob','token=alice&user_id=1&user_id=2','token=bad%0Atoken']) {
-    await page.goto(f.clientURL+'/?'+params)
-    await expect(page.locator('.gate')).toBeVisible()
-    expect(page.url()).toBe(f.clientURL+'/')
+    frame=await openMenu(page,f.clientURL+'/?'+params)
+    await expect(frame.locator('.gate')).toBeVisible()
+    expect(frame.url()).toBe(f.clientURL+'/')
   }
   expect(calls).toEqual([])
-  await page.goto(f.clientURL+'/?user_id=2&token=alice')
-  await expect(page.locator('.gate')).toContainText('不一致')
+  frame=await openMenu(page,f.clientURL+'/?user_id=2&token=alice')
+  await expect(frame.locator('.gate')).toContainText('不一致')
   expect(calls).toEqual(['/tickets/api/session'])
-  await page.goto(f.clientURL+'/?user_id=2')
-  await expect(page.locator('.workspace .ticket-list')).toBeVisible()
+  frame=await openMenu(page,f.clientURL+'/?user_id=2')
+  await expect(frame.locator('.workspace .ticket-list')).toBeVisible()
   expect(calls.slice(1)).toEqual(['/tickets/api/session','/tickets/api/tickets'])
 })
 
@@ -55,11 +89,11 @@ test('a failed preflight is retryable; restored pages reverify before rendering 
   t.after(f.close)
   const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'})
   t.after(()=>browser.close())
-  const page=await browser.newPage()
+  const tab=await browser.newPage()
   const calls:string[]=[]
-  page.on('request',r=>{const p=new URL(r.url()).pathname;if(p.includes('/api/')) calls.push(p)})
-  await page.route('**/api/session', r=>r.fulfill({status:502,body:'Temporary failure'}),{times:1})
-  await page.goto(f.clientURL+'/?token=alice')
+  tab.on('request',r=>{const p=new URL(r.url()).pathname;if(p.includes('/api/')) calls.push(p)})
+  await tab.route('**/api/session', r=>r.fulfill({status:502,body:'Temporary failure'}),{times:1})
+  const page=await openMenu(tab,f.clientURL+'/?token=alice')
   await expect(page.locator('.gate')).toContainText('暂时无法核验身份')
   expect(calls).toEqual(['/tickets/api/session'])
   await page.getByRole('button',{name:'重新验证'}).click()
@@ -73,7 +107,7 @@ test('a failed preflight is retryable; restored pages reverify before rendering 
   await page.getByRole('button',{name:'新建',exact:true}).click()
   await page.getByLabel('工单主题').fill('Private draft')
   await expect.poll(()=>page.evaluate(()=>Object.keys(sessionStorage).some(k=>k.startsWith('tickets.drafts:')))).toBe(true)
-  await page.route('**/api/session',r=>r.fulfill({status:401,body:'Unauthorized'}))
+  await tab.route('**/api/session',r=>r.fulfill({status:401,body:'Unauthorized'}))
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
   await expect(page.locator('.gate')).toContainText('登录已失效')
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -85,8 +119,8 @@ test('mobile dark dialog shows localized, dismissible feedback above the form wi
   t.after(f.close)
   const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'})
   t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:320,height:640}})
-  await page.goto(f.clientURL+'/?token=alice&theme=dark&lang=en&ui_mode=embedded')
+  const tab=await browser.newPage({viewport:{width:320,height:640}})
+  const page=await openMenu(tab,f.clientURL+'/?token=alice&theme=dark&lang=en&ui_mode=embedded')
   await expect(page.locator('.notify-toggle')).toHaveCSS('color','rgb(248, 113, 113)')
   await page.getByRole('button',{name:'New',exact:true}).click()
   const dialog=page.getByRole('dialog')
@@ -156,8 +190,8 @@ test('toolbar notification preference is scoped to account and a staff reply sen
   const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'})
   t.after(()=>browser.close())
   const ctx=await browser.newContext({permissions:['notifications'],viewport:{width:720,height:720}})
-  const client=await ctx.newPage()
-  await client.addInitScript(()=>{
+  const tab=await ctx.newPage()
+  await tab.addInitScript(()=>{
     const Native=Notification
     Object.defineProperty(window,'Notification',{value:class extends Native {
       constructor(title:string,options?:NotificationOptions) {
@@ -167,13 +201,14 @@ test('toolbar notification preference is scoped to account and a staff reply sen
       }
     }})
   })
-  await client.clock.install()
-  await client.goto(f.clientURL+'/?token=alice')
+  await tab.clock.install()
+  await openMenu(tab,f.clientURL+'/?token=alice')
+  const client=tab.frameLocator('iframe')
   await expect(client.getByText('开启通知',{exact:true})).toBeVisible()
   const bell=client.locator('.notify-toggle')
   await expect(bell).toHaveAttribute('aria-pressed','false')
   await expect(bell).toHaveCSS('color','rgb(220, 38, 38)')
-  const baseline=client.waitForResponse(f.clientURL+'/api/notices')
+  const baseline=tab.waitForResponse(f.clientURL+'/api/notices')
   await bell.click()
   expect((await baseline).status()).toBe(200)
   await expect(bell).toHaveAttribute('aria-pressed','true')
@@ -192,14 +227,14 @@ test('toolbar notification preference is scoped to account and a staff reply sen
   reply.set('text','private answer')
   const sent=await fetch(f.adminURL+'/api/tickets/'+id+'/reply',{method:'POST',headers:{...headers,authorization:'Bearer '+key},body:reply})
   expect(sent.status).toBe(200)
-  await client.clock.fastForward(16000)
+  await tab.clock.fastForward(16000)
   await expect(client.locator('html')).toHaveAttribute('data-notice','客服已回复:'+id)
-  await client.goto(f.clientURL+'/?token=bob')
+  await openMenu(tab,f.clientURL+'/?token=bob')
   await expect(bell).toHaveAttribute('aria-pressed','false')
-  await client.goto(f.clientURL+'/?token=alice')
+  await openMenu(tab,f.clientURL+'/?token=alice')
   await expect(bell).toHaveAttribute('aria-pressed','true')
   await bell.click()
-  await client.goto(f.clientURL+'/?token=alice')
+  await openMenu(tab,f.clientURL+'/?token=alice')
   await expect(bell).toHaveAttribute('aria-pressed','false')
   const desk=await ctx.newPage()
   await desk.goto(f.adminURL)
@@ -332,9 +367,9 @@ test('manager changes the quota, filters by IP, lifts restrictions and moves the
   await input.fill('6');await input.blur()
   await desk.getByText('保存额度').click()
   await expect(desk.getByText('设置已生效').first()).toBeVisible()
-  const client=await ctx.newPage()
-  const list=client.waitForResponse(r=>new URL(r.url()).pathname==='/tickets/api/tickets')
-  await client.goto(f.clientURL+'/?token=alice')
+  const tab=await ctx.newPage()
+  const list=tab.waitForResponse(r=>new URL(r.url()).pathname==='/tickets/api/tickets')
+  const client=await openMenu(tab,f.clientURL+'/?token=alice')
   expect((await (await list).json()).allowance.activeLimit).toBe(6)
   await expect(client.locator('.workspace .ticket-list')).toBeVisible()
   await expect(client.locator('.queue-footer, .search button')).toHaveCount(0)
@@ -497,8 +532,8 @@ test('Sub2API toolbar keeps refresh icon-only and disables it during manual refr
   const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'})
   t.after(() => browser.close())
   const page = await browser.newPage({viewport:{width:390,height:760}})
-  await page.goto(f.clientURL+'/?token=alice&ui_mode=embedded')
-  const refresh = page.getByRole('button',{name:'刷新',exact:true})
+  const frame=await openMenu(page,f.clientURL+'/?token=alice&ui_mode=embedded')
+  const refresh = frame.getByRole('button',{name:'刷新',exact:true})
   await expect(refresh).toHaveAttribute('title','刷新')
   await expect(refresh).toHaveText('')
   await expect(refresh).toHaveCSS('width','54px')
@@ -519,8 +554,8 @@ test('Sub2API toolbar keeps refresh icon-only and disables it during manual refr
   await expect(refresh.locator('svg')).toHaveCSS('animation-name','none')
   await page.setViewportSize({width:720,height:720})
   await expect(refresh).toHaveText('')
-  await page.goto(f.clientURL+'/?token=alice&ui_mode=embedded&lang=en&theme=dark')
-  await expect(page.getByRole('button',{name:'Refresh'})).toHaveCSS('background-color','rgb(30, 41, 59)')
+  const english=await openMenu(page,f.clientURL+'/?token=alice&ui_mode=embedded&lang=en&theme=dark')
+  await expect(english.getByRole('button',{name:'Refresh'})).toHaveCSS('background-color','rgb(30, 41, 59)')
 })
 
 test('mobile list, form and conversation stay usable at phone and keyboard heights', async t => {

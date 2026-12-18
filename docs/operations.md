@@ -24,7 +24,7 @@ cd gongdan-xitong
 git rev-parse HEAD
 ```
 
-私有仓库建议使用仅对该仓库授权、只读 Contents 的部署凭据，由部署账号的 Git 凭据助手管理。不要把令牌写入 Git 地址、配置样例、命令行或 Docker 构建参数。已有安装不要重复初始化，先核对 `docker compose ls`、挂载卷和备份点。
+本仓库可匿名读取，不要把令牌写入 Git 地址、配置样例、命令行或 Docker 构建参数。已有安装不要重复初始化，先核对 `docker compose ls`、挂载卷和备份点。
 
 ## 2. 已有 Sub2API
 
@@ -86,7 +86,7 @@ curl -fsS https://api.example.com/tickets/healthz
 curl -sS -o /dev/null -w '%{http_code}\n' -H 'X-Ticket-Request: 1' https://api.example.com/tickets/api/tickets
 ```
 
-预期为 JSON 和 `401`，而不是主站 HTML。外层代理需放行至少 9 MiB 请求体，支持同源 iframe。非默认 HTTPS 端口要保留带端口的 Host。
+预期为 JSON 和 `401`，而不是主站 HTML。外层代理需放行至少 9 MiB 请求体，支持同源 iframe。非默认 HTTPS 端口要保留带端口的 Host。原样转发浏览器的 `Sec-Fetch-Dest` 和 `Sec-Fetch-Site`，不要在代理中伪造这些值。正式客户端 HTML 只响应 `iframe` + `same-origin`，直访、新窗口和缺失这些头的请求返回 `403`。检查健康状态请使用 `/tickets/healthz`。
 
 ## 3. 新装完整编排
 
@@ -112,7 +112,7 @@ curl -fsS http://127.0.0.1:8787/tickets/healthz
 如同时使用独立的文档系统，完整编排的 Nginx 已为 `/docs/` 预留同源入口。主站启动后，在文档项目的 `.env` 中设置 `DOCS_NETWORK=tickets-live_internal`、`DOCS_NETWORK_EXTERNAL=true` 和 `TRUSTED_PROXY=172.30.211.30`（按实际网络与网关地址修改），再启动文档编排。网关按请求解析 `docs:8080`，无需等待文档服务即可启动。确认主站 `/docs/healthz` 返回 `{"ok":true}` 后，将文档菜单指向主站的 `/docs/` 完整 URL，不能直接填独立端口。停止整套主站并移除网络前，先停止并移除文档容器。
 
 1. 在 Sub2API 系统设置创建用户可见的自定义菜单，名称“工单支持”，站内嵌入 URL `https://api.example.com/tickets/`。协议、主机、端口必须相同。不要手动拼接 token。可另建仅管理员可见的 `/tickets/admin/` 菜单；仍须单独登录工单后台。
-2. 菜单令牌优先，仅在没有传入 `token` 时尝试同源 `auth_token`。页面清理查询参数，先验证 `/tickets/api/session`，后加载列表。每次请求由固定上游 `/auth/me` 核验；`user_id` 只能用于一致性校验。支持中英文、明暗主题及菜单内切换。
+2. 勾选隐藏「在新窗口打开」。客户端只在同源 `/custom/<菜单 ID>` 页的 `iframe.custom-embed-frame` 内启动，`ui_mode` 和 `src_url` 不作为入口凭证。菜单令牌优先，仅在没有传入 `token` 时尝试同源 `auth_token`。页面清理查询参数，先验证 `/tickets/api/session`，后加载列表。入口校验不是 API 身份验证，每次请求仍由固定上游 `/auth/me` 核验，`user_id` 只能用于一致性校验。
 3. 使用 `admin` 和工单环境密码首次登录。「系统设置 → 管理入口」只填写段名（如 `support`）；更改后入口为 `/tickets/support/`，旧入口失效，全部员工需重新登录。同步更新管理员菜单。忘记入口时可在容器内只读查询：
 
 ```bash

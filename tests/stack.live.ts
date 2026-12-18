@@ -189,9 +189,8 @@ async function run() {
     stage = 'anonymous access'
     assert.equal((await call(live+'session')).status,401)
     assert.equal((await call(live+'tickets')).status,401)
-    await page.goto(site+'/tickets/')
-    await page.locator('.gate').waitFor()
-    await page.screenshot({path:'.data/live-sign-in.png'})
+    assert.equal((await page.goto(site+'/tickets/'))?.status(),403)
+    assert.equal(await page.locator('#app').count(),0)
     stage = 'Sub2API login'
     const login = await call(base+'/auth/login','',JSON.stringify({email:env.SUB2API_EMAIL,password:env.SUB2API_PASSWORD}))
     assert.equal(login.status,200)
@@ -216,21 +215,8 @@ async function run() {
       stage = 'browser preflight'
       const paths:string[] = []
       page.on('request',r=>{if (r.url().startsWith(live)) paths.push(new URL(r.url()).pathname)})
-      await page.goto(site+'/tickets/?token=invalid')
-      await page.locator('.gate').waitFor()
-      assert.deepEqual(paths,['/tickets/api/session'])
-      // Only capture authenticated screens on an empty installation.
-      if (list.total===0) {
-        const menu = new URLSearchParams({token,user_id:String(me.id),ui_mode:'embedded',lang:'zh'})
-        await page.goto(site+'/tickets/?'+menu)
-        await page.locator('.workspace .ticket-list').waitFor()
-        assert.ok(page.url()===site+'/tickets/')
-        assert.deepEqual(paths.slice(1,3),['/tickets/api/session','/tickets/api/tickets'])
-        await page.screenshot({path:'.data/live-client.png'})
-        await page.setViewportSize({width:390,height:760})
-        await page.screenshot({path:'.data/live-mobile.png'})
-        console.log('PASS: browser session before list, address sanitized, desktop and mobile rendered')
-      }
+      assert.equal((await page.goto(site+'/tickets/?token=invalid&ui_mode=embedded'))?.status(),403)
+      assert.deepEqual(paths,[])
       if (settings.ok) await checkMenus(page,(await settings.json()).data.custom_menu_items || [],token,data.user,list.total===0)
       stage = 'isolated workflow'
       await checkWrites(token,me.id)

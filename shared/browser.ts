@@ -7,7 +7,7 @@ const root = document.documentElement
 const params = new URLSearchParams(location.search)
 const admin = root.dataset.role === 'admin'
 export const demo = !admin && root.dataset.demo === 'true'
-export const embedded = self !== top || (!admin && params.get('ui_mode') === 'embedded')
+export const embedded = self !== top
 const sessionKey = 'tickets.admin.session:' + location.pathname
 const customer = !admin && !demo
 let userHint = customer ? params.get('user_id') : null

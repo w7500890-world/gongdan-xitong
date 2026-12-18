@@ -10,7 +10,7 @@ import { queueUpdate, updateAdmin, updateStatus } from './updates.ts'
 import { PAGE_SIZE } from '../shared/tickets.ts'
 import type { Store } from './store.ts'
 
-type Client = { role: 'client'; api: Pick<Sub2Api, 'verify'>; preview?: boolean }
+type Client = { role: 'client'; api: Pick<Sub2Api, 'verify'>; preview?: boolean; menuOnly?: boolean }
 type Desk = { role: 'admin'; admin: AdminAuth; entry?: Entry; api?: Pick<Sub2Api, 'verify'> }
 type Auth = Client | Desk
 type App = { role:'app'; client:Client; desk:Desk & { entry:Entry }; proxy:string }
@@ -77,7 +77,8 @@ async function sendPage(res: ServerResponse, path: string, auth: Auth) {
   if (path === '/') {
     const template = await readFile(new URL('index.html', root), 'utf8')
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
-    res.end(template.replace('__DEMO__', String(auth.role === 'client' && !!auth.preview)))
+    res.end(template.replace('__DEMO__', String(auth.role === 'client' && !!auth.preview))
+      .replace('__MENU_ONLY__', String(auth.role === 'client' && !!auth.menuOnly)))
     return
   }
   const ext = /^\/assets\/[\w.-]+\.(\w+)$/.exec(path)?.[1]
@@ -285,7 +286,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
 }
 
 export function unifiedServer(store: Store, api: Client['api'], admin: AdminAuth, proxy = '', preview = false) {
-  return makeServer(store,{ role:'app',proxy,client:{role:'client',api,preview},
+  return makeServer(store,{ role:'app',proxy,client:{role:'client',api,preview,menuOnly:!preview},
     desk:{role:'admin',admin,api,entry:new Entry(store.db)} })
 }
 
@@ -297,9 +298,21 @@ export function makeServer(store: Store, app: Auth | App) {
     res.setHeader('Referrer-Policy', 'no-referrer')
     try {
       const url = new URL('http://localhost' + (req.url || '/'))
+      const sameOriginFrame = req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin'
       let auth: Auth
       if (app.role === 'app') {
         const base = app.desk.entry.path
+        // The proxy drops menu query strings. Never treat URL flags or a token
+        // as proof that a top-level browser navigation came from the menu.
+        if (app.client.menuOnly && (url.pathname === mount || url.pathname === mount.slice(0,-1))) {
+          res.setHeader('Vary','Sec-Fetch-Dest, Sec-Fetch-Site')
+          if (!sameOriginFrame) {
+            res.setHeader('X-Frame-Options','DENY')
+            res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'")
+            res.writeHead(403,{'Content-Type':'text/plain; charset=utf-8'})
+            return res.end('请从 Sub2API 自定义菜单打开工单。\nOpen Tickets from the Sub2API menu.')
+          }
+        }
         if (url.pathname === mount.slice(0,-1) || url.pathname === base.slice(0,-1)) {
           // Resolve the admin directory under the public prefix, even if Nginx rewrites it.
           const directory = url.pathname.slice(url.pathname.lastIndexOf('/')+1)
@@ -324,8 +337,7 @@ export function makeServer(store: Store, app: Auth | App) {
       // are not proof of origin and never authorize access to the desk API.
       const deskPage = app.role === 'app' && auth.role === 'admin' && req.method === 'GET' && url.pathname === '/'
       if (deskPage) res.setHeader('Vary', 'Sec-Fetch-Dest, Sec-Fetch-Site')
-      const allowFrame = auth.role === 'client' || (deskPage && req.headers['sec-fetch-dest'] === 'iframe' &&
-        req.headers['sec-fetch-site'] === 'same-origin')
+      const allowFrame = auth.role === 'client' || (deskPage && sameOriginFrame)
       res.setHeader('X-Frame-Options', allowFrame ? 'SAMEORIGIN' : 'DENY')
       res.setHeader('Content-Security-Policy', `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors ${allowFrame ? "'self'" : "'none'"}; object-src 'none'; base-uri 'none'; form-action 'none'`)
       const ip = sourceIP(req,app.role === 'app' ? app.proxy : '')

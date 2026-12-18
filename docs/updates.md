@@ -9,7 +9,7 @@
 ### 首次配置
 
 1. 按部署手册完成首次启动。宿主机安装 Node.js 24.12+、Git、Docker Compose，使用专门的部署账号。拥有 Docker 控制权的账号在常见配置下等同于主机管理员，应限制访问、保护工作目录。建议使用 rootless Docker 或专用主机。
-2. 仓库 `origin` 必须是 `https://github.com/w7500890-world/gongdan-xitong.git`。部署账号只需要该私有仓库的读取权限，使用受保护的 Git 凭据助手。不要把密码、Token 放入 URL，也不要将部署凭据传给 `tickets`。确保非交互会话能访问远端。建议保护 `main`、启用评审并禁止强推。
+2. 仓库 `origin` 必须是 `https://github.com/w7500890-world/gongdan-xitong.git`。公开仓库支持匿名拉取，不需要 GitHub 账号或 Token。建议保护 `main`、启用评审并禁止强推。
 3. 在项目根目录执行以下命令。单服务与完整编排二选一，不要启动多个更新程序。程序仅需 Node 标准库，无需在宿主机安装 Web 依赖。
 
 ```bash
@@ -23,7 +23,9 @@ node scripts/updater.ts --stack
 
 后台程序每 10 秒轮询一次本地任务，仅在收到指令时访问 GitHub。`--once` 处理一次轮询后退出，用于排错或首次验证。停止程序后约 45 秒，后台会提示未连接。处理长任务期间不会接收另一次安装。Windows 在 Docker Desktop 启动后，从项目目录用 PowerShell 执行同样的 Node 命令；关闭进程或重启电脑后需重新启动该程序。
 
-Linux 可用 [systemd 示例](../deploy/tickets-updater.service)。先调整 User、WorkingDirectory 和 Node 绝对路径，给部署账号配置可用的 Docker 上下文和非交互 Git 凭据。使用完整编排时在 ExecStart 后加 `--stack`。不要在服务文件中存储密码。
+Linux 可用 [systemd 示例](../deploy/tickets-updater.service)。先调整 User、WorkingDirectory 和 Node 绝对路径，给部署账号配置可用的 Docker 上下文。使用完整编排时在 ExecStart 后加 `--stack`。不要在服务文件中存储密码。
+
+**公开仓库不等于代理在线。** 只有源码压缩包或只运行应用容器时，没有宿主机进程领取任务。先核对 Git 历史包含当前运行提交，再从同一部署目录运行代理。单服务用 `docker compose -f compose.yaml config --images tickets` 确认输出为 `<项目名>-tickets`，不能带固定版本标签；完整编排改用对应的 `--env-file` 和 `-f` 参数。接入现有部署前请保留原镜像和编排备份。
 
 ```bash
 sudo install -m 644 deploy/tickets-updater.service /etc/systemd/system/tickets-updater.service
