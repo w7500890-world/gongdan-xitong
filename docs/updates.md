@@ -25,7 +25,11 @@ node scripts/updater.ts --stack
 
 Linux 可用 [systemd 示例](../deploy/tickets-updater.service)。先调整 User、WorkingDirectory 和 Node 绝对路径，给部署账号配置可用的 Docker 上下文。使用完整编排时在 ExecStart 后加 `--stack`。不要在服务文件中存储密码。
 
-**公开仓库不等于代理在线。** 只有源码压缩包或只运行应用容器时，没有宿主机进程领取任务。先核对 Git 历史包含当前运行提交，再从同一部署目录运行代理。单服务用 `docker compose -f compose.yaml config --images tickets` 确认输出为 `<项目名>-tickets`，不能带固定版本标签；完整编排改用对应的 `--env-file` 和 `-f` 参数。接入现有部署前请保留原镜像和编排备份。
+**公开仓库不等于代理在线。** 只有源码压缩包或只运行应用容器时，没有宿主机进程领取任务。先核对 Git 历史包含当前运行提交，再从同一部署目录运行代理。接入现有部署前请保留原镜像和编排备份。
+
+**镜像自检**：执行 `node scripts/updater.ts --check-image`（完整编排再加 `--stack`）。只读检查，不领取任务、不切换容器。成功时只输出 `<项目名>-tickets`。Compose 同时列出 PostgreSQL 等依赖镜像是正常现象。检查失败时核对 `docker compose -f compose.yaml ps -q tickets` 只有一个运行实例、项目与服务标签正确，且使用未指定版本标签的默认应用镜像。宿主机代理回归测试：`node --test scripts/updater.test.ts`。
+
+旧代理若在 `validate` 阶段失败，请人工核对宿主机受保护文件的差异，更新到已审核的代理提交并只重启代理进程。应用容器不会自行更新宿主机脚本。自检通过后再从后台重新检查并确认安装。
 
 ```bash
 sudo install -m 644 deploy/tickets-updater.service /etc/systemd/system/tickets-updater.service

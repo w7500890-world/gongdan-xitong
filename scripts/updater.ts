@@ -19,6 +19,20 @@ function docker(...args:string[]) { return run('docker',args) }
 function valid(value:unknown):asserts value { if(!value) throw Error('Invalid update state') }
 type Job={job:string;current:string;latest:string;phase:'fetching'|'building'}
 
+// Compose can return dependency images too. Pin the target to the live service, never to output order.
+export function runningImage(read=docker) {
+  const id=read(...compose,'ps','-q','tickets')
+  if (!/^[a-f0-9]{12,64}$/.test(id)) throw Error('Expected one running tickets container')
+  const format='{{.Config.Image}} {{.Image}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}'
+  const [image,previous,project,service]=read('inspect','--type','container','--format',format,id).split(' ')
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(project) || service!=='tickets' || image!==`${project}-tickets` || !/^sha256:[a-f0-9]{64}$/.test(previous)) {
+    throw Error('Unexpected tickets container labels or image')
+  }
+  const images=read(...compose,'config','--images','tickets').split(/\r?\n/)
+  if (images.filter(name=>name===image).length!==1) throw Error('Expected one matching tickets image in Compose')
+  return {image,previous}
+}
+
 function snapshot(id:string) {
   mkdirSync('.data/backups',{recursive:true,mode:0o700})
   const path=`.data/backups/${id}.dump`
@@ -65,10 +79,8 @@ function processJob(task:Job) {
     git('merge-base','--is-ancestor',current || 'HEAD',sha)
     if (phase==='fetching') return report(current===sha?'current':'ready',sha)
     if (latest!==sha || current===sha) return report('changed',latest)
-    const image=docker(...compose,'config','--images','tickets')
-    valid(/^[a-z0-9][a-z0-9_-]*-tickets$/.test(image))
-    const previous=docker('inspect','--format','{{.Image}}',docker(...compose,'ps','-q','tickets'))
-    valid(/^sha256:[0-9a-f]{64}$/.test(previous))
+    step='check running tickets image'
+    const {image,previous}=runningImage()
     const candidate=`${image}:commit-${sha}`
     step='build'
     build(sha,candidate)
@@ -98,13 +110,18 @@ function processJob(task:Job) {
   }
 }
 
-do {
-  try {
-    const task=JSON.parse(docker(...bridge,'poll')) as Job|null
-    if (task) processJob(task)
-  } catch {
-    console.error(new Date().toISOString(),'Update bridge unavailable. Check Docker and the Compose project.')
-    if(once) process.exitCode=1
-  }
-  if(!once) await delay(10000)
-} while(!once)
+if (import.meta.main) {
+  if (process.argv.includes('--check-image')) {
+    try { console.log(runningImage().image) }
+    catch { console.error('Cannot verify the running tickets image. Check Compose and container labels.'); process.exitCode=1 }
+  } else do {
+    try {
+      const task=JSON.parse(docker(...bridge,'poll')) as Job|null
+      if (task) processJob(task)
+    } catch {
+      console.error(new Date().toISOString(),'Update bridge unavailable. Check Docker and the Compose project.')
+      if(once) process.exitCode=1
+    }
+    if(!once) await delay(10000)
+  } while(!once)
+}
