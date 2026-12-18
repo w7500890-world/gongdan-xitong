@@ -29,7 +29,7 @@ Linux 可用 [systemd 示例](../deploy/tickets-updater.service)。先调整 Use
 
 **镜像自检**：执行 `node scripts/updater.ts --check-image`（完整编排再加 `--stack`）。只读检查，不领取任务、不切换容器。成功时只输出 `<项目名>-tickets`。Compose 同时列出 PostgreSQL 等依赖镜像是正常现象。检查失败时核对 `docker compose -f compose.yaml ps -q tickets` 只有一个运行实例、项目与服务标签正确，且使用未指定版本标签的默认应用镜像。宿主机代理回归测试：`node --test scripts/updater.test.ts`。
 
-旧代理若在 `validate` 阶段失败，请人工核对宿主机受保护文件的差异，更新到已审核的代理提交并只重启代理进程。应用容器不会自行更新宿主机脚本。自检通过后再从后台重新检查并确认安装。
+旧代理若在 `validate` 阶段失败，请人工核对宿主机受保护文件的差异，更新到已审核的代理提交并只重启代理进程。应用容器不会自行更新宿主机脚本。旧脚本不识别 `--check-image`，会直接开始轮询，务必在替换后再自检。通过后从后台重新检查并确认安装。
 
 ```bash
 sudo install -m 644 deploy/tickets-updater.service /etc/systemd/system/tickets-updater.service
@@ -97,8 +97,11 @@ SQL
 ```bash
 set -eu
 test -z "$(git status --porcelain)"
-OLD=$(docker inspect --format '{{.Image}}' "$(dc ps -q tickets)")
-IMAGE=$(dc config --images tickets)
+CID=$(dc ps -q tickets)
+OLD=$(docker inspect --type container --format '{{.Image}}' "$CID")
+IMAGE=$(docker inspect --type container --format '{{.Config.Image}}' "$CID")
+test "$IMAGE" = "$(docker inspect --type container --format '{{index .Config.Labels "com.docker.compose.project"}}-tickets' "$CID")"
+test "$(dc config --images tickets | grep -Fxc -- "$IMAGE")" = 1
 ROLLBACK="$IMAGE:rollback-$(date -u +%Y%m%dT%H%M%SZ)"
 docker tag "$OLD" "$ROLLBACK"
 printf '保留此回滚标签：%s\n' "$ROLLBACK"
