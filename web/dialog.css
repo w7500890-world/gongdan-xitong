@@ -12,8 +12,6 @@ dialog .fields { padding: 21px 23px; display: flex; flex-direction: column; gap:
 .select-wrap { display: block; position: relative; }
 .select-wrap svg { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .fields select { appearance: none; padding-right: 32px; text-overflow: ellipsis; cursor: pointer; }
-.calls { margin-top: -8px; }
-.calls small { display: block; margin-top: 6px; }
 dialog footer .btn, .gate .btn { padding: 0 18px; font-size: 14px; height: 38px; }
 #app .gate { width: min(375px,94vw); padding: 36px 30px; box-shadow: 0 8px 48px #16223908; }
 .gate p { color: var(--muted); }

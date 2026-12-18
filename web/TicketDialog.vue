@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Plus, X, LoaderCircle, Activity, ChevronDown, Info, CircleX } from '@lucide/vue'
+import { Plus, X, LoaderCircle, ChevronDown, Info, CircleX } from '@lucide/vue'
 import { notify } from '../shared/feedback.ts'
-import { categories, priorities, type Conversation, type Usage, type Category, type Priority } from '../shared/tickets.ts'
-import { api, dateTime, errorMessage, label, t } from '../shared/browser.ts'
+import { categories, priorities, type Conversation, type Category, type Priority } from '../shared/tickets.ts'
+import { api, errorMessage, label, t } from '../shared/browser.ts'
 import FilePicker from './FilePicker.vue'
 import { sensitive, redact } from '../shared/privacy.ts'
 import { restoreDraft, storeDraft } from './drafts.ts'
@@ -32,9 +32,6 @@ function resetDraft() {
 const files = ref<File[]>([])
 const busy = ref(false)
 const error = ref<unknown>()
-const calls = ref<Usage[]>()
-const loading = ref(false)
-const usageError = ref(false)
 
 onMounted(() => dialog.value!.showModal())
 let validation:ReturnType<typeof notify> | undefined
@@ -48,21 +45,6 @@ function priorityLabel(key: Priority) {
   return name + t(`（${duration}内首次响应）`, ` (first response in ${duration})`)
 }
 
-async function loadUsage() {
-  loading.value = true
-  usageError.value = false
-  try { calls.value = await api<Usage[]>('usage') }
-  catch { usageError.value = true }
-  finally { loading.value = false }
-}
-function addUsage(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const call = calls.value?.[Number(select.value)]
-  if (!call || !select.value) return
-  const details = `${t('模型', 'Model')}: ${call.model}\nRequest ID: ${call.requestId}\n${t('请求时间', 'Time')}: ${new Date(call.time).toISOString()}`
-  if (!text.value.includes(details)) text.value = [text.value, details].filter(Boolean).join('\n\n')
-  select.value = ''
-}
 async function submit() {
   if (busy.value || unsafe.value || props.blocked) return
   error.value = ''
@@ -123,19 +105,6 @@ async function submit() {
           <textarea v-model="text" required rows="4" maxlength="8000"
             :placeholder="t('请描述异常现象、发生时间、模型名称和相关的 Request ID。请勿包含 API 密钥或密码。','Include symptoms, time, model and Request ID. Omit passwords and API keys.')" />
         </label>
-        <div v-if="category === 'api'" class="calls">
-          <button v-if="!calls" type="button" class="btn" :disabled="loading" @click="loadUsage">
-            <LoaderCircle v-if="loading" class="spin" :size="15" /><Activity v-else :size="15" />{{ t('关联最近调用','Link a recent request') }}
-          </button>
-          <div v-else-if="calls.length" class="select-wrap">
-            <select :aria-label="t('关联最近调用','Recent requests')" @change="addUsage">
-              <option value="">{{ t('选择最近调用','Select a recent request') }}</option>
-              <option v-for="(item, i) of calls" :key="i" :value="i">{{ dateTime(item.time) }} · {{ item.model }} · {{ item.requestId }}</option>
-            </select><ChevronDown :size="16" />
-          </div>
-          <small v-else>{{ t('暂无调用记录','No recent calls') }}</small>
-          <small v-if="usageError" class="ticket-note error" role="alert"><CircleX :size="18" />{{ t('无法读取最近调用，可手动填写 Request ID。','Recent calls unavailable. Enter a Request ID manually.') }}</small>
-        </div>
         <div v-if="!noUpload" class="field">
           {{ t('附件与抓包日志','Attachments and logs') }}
           <FilePicker v-model="files" />
