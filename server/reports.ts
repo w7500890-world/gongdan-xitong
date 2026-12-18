@@ -1,5 +1,5 @@
 import type { Database } from './database.ts'
-import { categories, priorities, statuses, PAGE_SIZE, type Actor, type Conversation } from '../shared/tickets.ts'
+import { priorities, statuses, PAGE_SIZE, type Actor, type CategoryMap, type Conversation } from '../shared/tickets.ts'
 import { reportDate, reportDayMs, reportMaxDays, type DeskPage, type DeskDetail, type Policy, type Report } from '../shared/desk.ts'
 import { HttpError } from './input.ts'
 
@@ -12,7 +12,7 @@ function queue(policy: Policy) {
     FROM tickets t JOIN ops o ON o.ticket=t.id)`
 }
 
-export async function deskList(db: Database, actor: Actor, policy: Policy, query: URLSearchParams): Promise<DeskPage> {
+export async function deskList(db: Database, actor: Actor, policy: Policy, query: URLSearchParams, categories: CategoryMap): Promise<DeskPage> {
   const prefix = queue(policy)
   const now = Date.now()
   const { nextDeadline, ...counts } = await db.prepare(`SELECT
@@ -80,7 +80,8 @@ function midnight(value: string | null) {
   return time
 }
 
-export async function report(db: Database, query: URLSearchParams, now=Date.now()): Promise<Report> {
+export async function report(db: Database, query: URLSearchParams, categoryLabels: CategoryMap | number = {}, now=Date.now()): Promise<Report> {
+  if (typeof categoryLabels === 'number') { now = categoryLabels; categoryLabels = {} }
   const tomorrow = midnight(reportDate(now)) + reportDayMs
   const custom = query.has('from') || query.has('to')
   const until = custom ? midnight(query.get('to')) + reportDayMs : tomorrow
@@ -103,5 +104,5 @@ export async function report(db: Database, query: URLSearchParams, now=Date.now(
   const agents = await db.prepare(`SELECT operator,count(*) FILTER(WHERE event='回复工单') replies,count(*) FILTER(WHERE event='关闭工单') closed
     FROM audit WHERE time>=? AND time<? AND operator !~ '^用户 #[0-9]' AND event IN ('回复工单','关闭工单')
     GROUP BY operator ORDER BY replies DESC`).all(since,until)
-  return { totals, categories, days: daily, agents } as unknown as Report
+  return { totals, categories, categoryLabels, days: daily, agents } as unknown as Report
 }

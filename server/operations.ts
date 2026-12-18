@@ -1,6 +1,6 @@
 import type { Database } from './database.ts'
-import { categories, priorities, type Actor, type Category, type Priority } from '../shared/tickets.ts'
-import { type Member, type Policy, type Context, type Snippet } from '../shared/desk.ts'
+import { categories as builtInCategories, priorities, type Actor, type Category, type CategoryMap, type Priority } from '../shared/tickets.ts'
+import { type Member, type Policy, type Context, type Snippet, type TicketCategory } from '../shared/desk.ts'
 import { HttpError } from './input.ts'
 import { passwordHash } from './auth.ts'
 
@@ -37,6 +37,12 @@ export class Operations {
     await db.prepare(`INSERT INTO staff(id,login,name,hash,level,enabled) VALUES(0,?,'管理员','','manager',1)
       ON CONFLICT(id) DO UPDATE SET login=excluded.login WHERE staff.login<>excluded.login`).run(login)
 
+    const now = Date.now()
+    for (const [key, names] of Object.entries(builtInCategories)) {
+      await db.prepare(`INSERT INTO ticket_categories(key,zh,en,enabled,created_at,updated_at)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING`).run(key, names[0], names[1], 1, now, now)
+    }
+
     const diagnosticReply = '您好，请提供出错时间、模型名称和复现步骤，方便我们定位问题。请勿发送密钥或密码。'
     if (!await db.prepare('SELECT 1 FROM policy').get()) {
       const initial: Policy = { minutes: { high: 60, normal: 240, low: 1440 }, routes: {} }
@@ -62,6 +68,24 @@ export class Operations {
 
   async policy(): Promise<Policy> { return JSON.parse(String((await this.db.prepare('SELECT json FROM policy WHERE id=1').get())!.json)) }
 
+  async categoryRows(includeDisabled = true) {
+    const where = includeDisabled ? '' : ' WHERE enabled=1'
+    return await this.db.prepare(`SELECT key,zh,en,enabled FROM ticket_categories${where} ORDER BY created_at,key`).all() as unknown as TicketCategory[]
+  }
+
+  async categoryMap(activeOnly = true): Promise<CategoryMap> {
+    const rows = await this.categoryRows(!activeOnly)
+    return Object.fromEntries(rows.filter(row => !activeOnly || Number(row.enabled) === 1)
+      .map(row => [String(row.key), [String(row.zh), String(row.en)] as const]))
+  }
+
+  async requireCategory(key: unknown, active = true) {
+    check(typeof key === 'string' && /^[a-z][a-z0-9_-]{1,31}$/.test(key))
+    const row = await this.db.prepare('SELECT enabled FROM ticket_categories WHERE key=?').get(key)
+    check(row && (!active || Number(row.enabled) === 1))
+    return key
+  }
+
   async context(actor: Actor): Promise<Context> {
     // Retired roles stay visible for reassignment without granting any new privileges.
     const members = await this.db.prepare(`SELECT s.id, login, s.name,
@@ -72,7 +96,7 @@ export class Operations {
     const snippets = await this.db.prepare('SELECT * FROM snippets ORDER BY id DESC').all() as unknown as Snippet[]
     const me = members.find(m => m.id === actor.id)
     if (!me?.level) throw new HttpError(401,'auth')
-    return { me: { ...me, level:me.level }, members, snippets, policy: await this.policy() }
+    return { me: { ...me, level:me.level }, members, snippets, policy: await this.policy(), categories: await this.categoryRows() }
   }
 
   async assignee(id: unknown) {
@@ -91,8 +115,9 @@ export class Operations {
       const n = policy.minutes[p]
       check(Number.isInteger(n) && n >= 1 && n <= 43200)
     }
+    const categoryMap = await this.categoryMap()
     for (const [category, id] of Object.entries(policy.routes)) {
-      check(Object.hasOwn(categories, category))
+      check(Object.hasOwn(categoryMap, category))
       await this.assignee(id)
     }
     const json = JSON.stringify({ minutes: policy.minutes, routes: policy.routes })
@@ -140,6 +165,30 @@ export class Operations {
       else await this.db.prepare('INSERT INTO snippets(title,body) VALUES(?,?)').run(title, body)
     }
     await this.audit(actor, data.remove ? '删除快捷回复' : '保存快捷回复', String(id || data.title))
+  }
+
+  async saveCategory(actor: Actor, data: Record<string, unknown>) {
+    permit(actor, true)
+    const key = text(data.key, 32).toLowerCase()
+    check(/^[a-z][a-z0-9_-]{1,31}$/.test(key))
+    const existing = await this.db.prepare('SELECT key,enabled FROM ticket_categories WHERE key=?').get(key)
+    if (data.remove) {
+      check(existing)
+      const policy = await this.policy()
+      if (policy.routes[key] !== undefined) throw new HttpError(409, 'categoryInUse')
+      if (Number((await this.db.prepare('SELECT count(*) n FROM ticket_categories WHERE enabled=1').get())!.n) <= 1) {
+        throw new HttpError(409, 'lastCategory')
+      }
+      await this.db.prepare('UPDATE ticket_categories SET enabled=0,updated_at=? WHERE key=?').run(Date.now(), key)
+      await this.audit(actor, '删除工单分类', key)
+      return
+    }
+    const zh = text(data.zh, 40)
+    const en = text(data.en, 40)
+    const now = Date.now()
+    if (existing) await this.db.prepare('UPDATE ticket_categories SET zh=?,en=?,enabled=1,updated_at=? WHERE key=?').run(zh,en,now,key)
+    else await this.db.prepare('INSERT INTO ticket_categories(key,zh,en,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(key,zh,en,1,now,now)
+    await this.audit(actor, existing ? '编辑工单分类' : '新增工单分类', key, `${zh} / ${en}`)
   }
 
   async created(actor: Actor, id: string, category: Category, priority: Priority, now: number) {

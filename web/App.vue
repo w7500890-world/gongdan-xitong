@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Inbox, LoaderCircle, MessageSquare, Plus, RefreshCw, Search, Pin, PinOff, Bell, BellRing, CircleX, TriangleAlert } from '@lucide/vue'
-import { categories, statuses, PAGE_SIZE, type Conversation, type Ticket, type TicketPage, type Status } from '../shared/tickets.ts'
+import { categories as defaultCategories, statuses, PAGE_SIZE, type CategoryMap, type Conversation, type Ticket, type TicketPage, type Status } from '../shared/tickets.ts'
 import { useNotices } from '../shared/notifications.ts'
 import { notify, clearFeedback } from '../shared/feedback.ts'
 import { demo, api, authorized, verifying, verifyCustomer, suspendCustomer, setSession, label, dateTime, errorMessage, t, ticketPage } from '../shared/browser.ts'
@@ -14,6 +14,7 @@ import { clearDrafts, rememberView, takeView } from './drafts.ts'
 const list = ref<TicketPage>({ items: [], total: 0, active: 0 })
 const notices=useNotices(computed(()=>list.value.user?.id),false)
 const allowance=computed(()=>list.value.allowance)
+const categoryOptions = computed<CategoryMap>(() => list.value.categories || defaultCategories)
 const reason=computed(()=>{
   const a=allowance.value
   if (!a) return ''
@@ -303,7 +304,7 @@ onUnmounted(() => {
           </div>
           <strong class="clip" :title="row.title">{{ row.title }}</strong>
           <div class="tags">
-            <span class="badge">{{ label(categories[row.category]) }}</span>
+            <span class="badge">{{ label(categoryOptions[row.category] || [row.category, row.category]) }}</span>
             <StatusTag :status="row.status" />
             <small v-if="row.priority === 'high'" class="high">{{ t('紧急','Urgent') }}</small>
             <time class="mobile-time" :title="dateTime(row.updatedAt)" :aria-label="dateTime(row.updatedAt)">{{ dateTime(row.updatedAt,true) }}</time>
@@ -325,7 +326,7 @@ onUnmounted(() => {
         <button class="icon" :disabled="page * PAGE_SIZE >= list.total" :aria-label="t('下一页','Next')" @click="goPage(1)"><ChevronRight :size="16" /></button>
       </div>
     </aside>
-    <Thread v-if="current" v-show="!!selected" :ticket="current" :restrictions="allowance?.restrictions || []" :at-limit="!!allowance?.activeLimit && list.active>=allowance.activeLimit" @back="mobileThread = false" @updated="updated" @older="prepend" @notify="notify" @refresh="refresh()" />
+    <Thread v-if="current" v-show="!!selected" :ticket="current" :categories="categoryOptions" :restrictions="allowance?.restrictions || []" :at-limit="!!allowance?.activeLimit && list.active>=allowance.activeLimit" @back="mobileThread = false" @updated="updated" @older="prepend" @notify="notify" @refresh="refresh()" />
     <div v-if="!current || !selected" class="welcome">
       <LoaderCircle v-if="loading" class="spin" :size="24" />
       <template v-else>
@@ -334,6 +335,6 @@ onUnmounted(() => {
         <button class="btn primary" :disabled="!!reason" @click="startNew"><Plus :size="16" />{{ t('立即创建工单','Create ticket') }}</button>
       </template>
     </div>
-    <TicketDialog v-if="creating" :user-id="list.user.id" :minutes="list.responseMinutes" :no-upload="allowance?.restrictions.includes('upload')" :blocked="reason" @refresh="refresh()" @created="created" @close="creating = false" />
+    <TicketDialog v-if="creating" :user-id="list.user.id" :minutes="list.responseMinutes" :categories="categoryOptions" :no-upload="allowance?.restrictions.includes('upload')" :blocked="reason" @refresh="refresh()" @created="created" @close="creating = false" />
   </main>
 </template>

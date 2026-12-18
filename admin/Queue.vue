@@ -5,9 +5,9 @@ import { ElAlert, ElButton, ElDatePicker, ElIcon, ElInput, ElOption, ElPaginatio
   ElSelect, ElTable, ElTableColumn as Column, ElTag, ElTooltip, ElTabs, ElTabPane, ElDropdown, ElDropdownItem, ElDropdownMenu, type TableInstance } from 'element-plus'
 import { ArrowDown, Download, Filter, RefreshLeft, Search, StarFilled, Timer, User, CircleCheck, RefreshRight } from '@element-plus/icons-vue'
 import { ticketPage, dateTime, errorMessage } from '../shared/browser.ts'
-import { categories, priorities, statuses, PAGE_SIZE } from '../shared/tickets.ts'
+import { priorities, statuses, PAGE_SIZE } from '../shared/tickets.ts'
 import type { DeskPage, DeskTicket } from '../shared/desk.ts'
-import { batch, confirmAction, context, counts, editable, exportCsv, fail, manager, operators, owner, remaining, statusType } from './state.ts'
+import { activeCategories, batch, categoryName, confirmAction, context, counts, editable, exportCsv, fail, manager, operators, owner, remaining, statusType } from './state.ts'
 
 const TicketDrawer = defineAsyncComponent(() => import('./TicketDrawer.vue'))
 const ElTableColumn = Column<DeskTicket>
@@ -123,7 +123,7 @@ onUnmounted(() => { generation++; clearTimeout(debounce) })
   </div>
   <div v-if="advanced" class="tools filters">
     <ElSelect v-model="filters.category" placeholder="全部分类" clearable @change="changePage()">
-      <ElOption v-for="(v,k) in categories" :key="k" :value="k" :label="v[0]" />
+    <ElOption v-for="item in activeCategories" :key="item.key" :value="item.key" :label="item.zh" />
     </ElSelect>
     <ElSelect v-model="filters.priority" placeholder="全部优先级" clearable @change="changePage()">
       <ElOption v-for="(v,k) in priorities" :key="k" :value="k" :label="v[0]" />
@@ -164,7 +164,7 @@ onUnmounted(() => { generation++; clearTimeout(debounce) })
     <ElTableColumn label="提交人" min-width="125" show-overflow-tooltip>
       <template #default="{ row }">{{ row.name || row.email }}<small>#{{ row.userId }}</small></template>
     </ElTableColumn>
-    <ElTableColumn label="分类" min-width="102"><template #default="{ row }">{{ categories[row.category][0] }}</template></ElTableColumn>
+    <ElTableColumn label="分类" min-width="102"><template #default="{ row }">{{ categoryName(row.category) }}</template></ElTableColumn>
     <ElTableColumn label="状态" width="126"><template #default="{ row }">
       <ElTag :type="statusType[row.status]" effect="light" disable-transitions>{{ statuses[row.status][0] }}</ElTag>
     </template></ElTableColumn>

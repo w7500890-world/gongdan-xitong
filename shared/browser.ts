@@ -155,6 +155,8 @@ const errors = computed<Record<string, string>>(() => ({
   password: t('账号或密码不正确', 'Incorrect credentials'),
   forbidden: t('无权执行此操作', 'Permission denied'),
   duplicate: t('该登录账号已存在', 'Login already exists'),
+  categoryInUse: t('该分类仍配置在自动分派规则中，请先移除路由。', 'Remove this category from automatic routing before deleting it.'),
+  lastCategory: t('至少需要保留一个启用中的工单分类。', 'Keep at least one enabled ticket category.'),
   exportLimit: t('请将导出结果筛选至 5000 条以内', 'Limit the export to 5,000 rows'),
   assigned: t('请先转交该成员的未关闭工单并移除分派规则。','Reassign active tickets and remove routing rules first.'),
   rate: t('请求过于频繁，请稍后再试。', 'Too many requests. Try again shortly.'),

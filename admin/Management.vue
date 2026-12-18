@@ -5,9 +5,9 @@ import { ElAlert, ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElInputNumber
   ElSelect, ElSwitch, ElTable, ElTableColumn, ElTag } from 'element-plus'
 import { Check, Delete, Edit, Plus, Search } from '@element-plus/icons-vue'
 import { api, dateTime, errorMessage } from '../shared/browser.ts'
-import { levels, type Audit, type Member, type Policy, type Snippet } from '../shared/desk.ts'
-import { PAGE_SIZE, categories, priorities } from '../shared/tickets.ts'
-import { confirmAction, context, fail, manager, operators, save } from './state.ts'
+import { levels, type Audit, type Member, type Policy, type Snippet, type TicketCategory } from '../shared/desk.ts'
+import { PAGE_SIZE, priorities } from '../shared/tickets.ts'
+import { activeCategories, confirmAction, context, fail, manager, operators, save } from './state.ts'
 
 const props = defineProps<{ page: string; title: string; refreshId: number }>()
 const MemberColumn = ElTableColumn<Member>
@@ -23,8 +23,10 @@ const policy = ref<Policy>()
 const dirty = ref(false)
 const member = ref<Omit<Member,'id'|'load'> & { id?: number; password: string }>({ name: '', login: '', level: 'agent', enabled: 1, password: '' })
 const snippet = ref<Omit<Snippet,'id'> & { id?: number }>({ title: '', body: '' })
+const category = ref<Omit<TicketCategory,'enabled'> & { enabled?: number }>({ key: '', zh: '', en: '' })
 const team = computed(() => props.page === 'team')
-const subject = computed(() => team.value ? '成员' : '快捷回复')
+const categoryRows = computed(() => context.value?.categories.filter(item => (item.zh+' '+item.en+' '+item.key).toLowerCase().includes(keyword.value)))
+const subject = computed(() => team.value ? '成员' : props.page === 'categories' ? '工单分类' : '快捷回复')
 const keyword = computed(() => query.value.trim().toLowerCase())
 const members = computed(() => context.value?.members.filter(m => (m.login+' '+m.name).toLowerCase().includes(keyword.value)))
 const snippets = computed(() => context.value?.snippets.filter(s => (s.title+' '+s.body).toLowerCase().includes(keyword.value)))
@@ -42,13 +44,17 @@ watch(() => props.refreshId, () => logs(pageNo.value), { immediate: true })
 watch(() => context.value?.policy, value => {
   if (value && !dirty.value) policy.value = { minutes: { ...value.minutes }, routes: { ...value.routes } }
 }, { immediate: true })
-function edit(row?: Member | Snippet) {
-  if (team.value) member.value = row && 'login' in row ? { ...row, password: '' } : { name: '', login: '', level: 'agent', enabled: 1, password: '' }
-  else snippet.value = row && 'title' in row ? { ...row } : { title: '', body: '' }
+function edit(row?: any) {
+  if (team.value) member.value = row?.login ? { ...row, password: '' } : { name: '', login: '', level: 'agent', enabled: 1, password: '' }
+  else if (props.page === 'categories') category.value = row?.key ? { key: String(row.key), zh: String(row.zh), en: String(row.en), enabled: Number(row.enabled) } : { key: '', zh: '', en: '' }
+  else snippet.value = row?.title ? { ...row } : { title: '', body: '' }
   dialog.value = true
 }
 async function removeSnippet(row: Snippet) {
   if (await confirmAction('删除快捷回复',`确定删除「${row.title}」？`,true)) await submit('snippet',{ id: row.id, remove: true })
+}
+async function removeCategory(row: any) {
+  if (await confirmAction('删除工单分类',`确定删除「${row.zh}」？历史工单仍会保留该分类记录。`,true)) await submit('category',{ key: row.key, remove: true })
 }
 async function submit(path: string, data: unknown) {
   if (busy.value) return
@@ -57,6 +63,9 @@ async function submit(path: string, data: unknown) {
     if (!member.value.level) return notify('请选择角色','warning')
     if (!name.trim() || !/^[\w.@-]{2,48}$/.test(login.trim()) || login.trim().toLowerCase() === 'admin') return notify('请输入显示名称及有效的登录账号','warning')
     if ((!id || password) && password.trim().length < 16) return notify('密码至少需要 16 位','warning')
+  }
+  if (path === 'category' && (!/^[a-z][a-z0-9_-]{1,31}$/.test(category.value.key.trim()) || !category.value.zh.trim() || !category.value.en.trim())) {
+    return notify('请输入有效的分类标识及中英文名称','warning')
   }
   busy.value = true
   try {
@@ -71,7 +80,7 @@ async function submit(path: string, data: unknown) {
 <template>
   <div class="page-title">
     <h1>{{ title }}</h1><div class="spacer" />
-    <ElButton v-if="manager && (team || page === 'snippets')" type="primary" :icon="Plus" @click="edit()">新增{{ subject }}</ElButton>
+    <ElButton v-if="manager && (team || page === 'snippets' || page === 'categories')" type="primary" :icon="Plus" @click="edit()">新增{{ subject }}</ElButton>
     <ElButton v-if="page === 'policy'" type="primary" :icon="Check" :disabled="!dirty" :loading="busy" @click="submit('policy',policy)">保存策略</ElButton>
   </div>
   <div v-if="page !== 'policy'" class="tools">
@@ -88,6 +97,16 @@ async function submit(path: string, data: unknown) {
       <ElButton v-if="row.id && row.id !== context?.me.id" link type="primary" :icon="Edit" @click="edit(row)">编辑</ElButton>
       <span v-else class="muted">{{ row.id === context?.me.id ? '当前账号' : '系统账号' }}</span>
     </template></MemberColumn>
+  </ElTable>
+  <ElTable v-else-if="page === 'categories'" :data="categoryRows" empty-text="暂无工单分类">
+    <ElTableColumn label="标识" prop="key" min-width="150" />
+    <ElTableColumn label="中文名称" prop="zh" min-width="150" />
+    <ElTableColumn label="英文名称" prop="en" min-width="150" />
+    <ElTableColumn label="状态" width="90"><template #default="{ row }"><ElTag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '已删除' }}</ElTag></template></ElTableColumn>
+    <ElTableColumn label="操作" width="154" fixed="right"><template #default="{ row }">
+      <ElButton link type="primary" :icon="Edit" @click="edit(row)">编辑</ElButton>
+      <ElButton link type="danger" :icon="Delete" :disabled="busy || !row.enabled" @click="removeCategory(row)">删除</ElButton>
+    </template></ElTableColumn>
   </ElTable>
   <ElTable v-else-if="page === 'snippets'" :data="snippets" empty-text="暂无快捷回复">
     <ElTableColumn label="标题" prop="title" min-width="136" />
@@ -106,8 +125,8 @@ async function submit(path: string, data: unknown) {
     </section>
     <section>
       <h2>新工单自动分派</h2>
-      <ElFormItem v-for="(v,k) in categories" :key="k" :label="v[0]">
-        <ElSelect v-model="policy.routes[k]" placeholder="待分派" clearable filterable @change="dirty=true">
+      <ElFormItem v-for="item in activeCategories" :key="item.key" :label="item.zh">
+        <ElSelect v-model="policy.routes[item.key]" placeholder="待分派" clearable filterable @change="dirty=true">
           <ElOption v-for="m in operators" :key="m.id" :value="m.id" :label="m.name+' · '+m.login" />
         </ElSelect>
       </ElFormItem>
@@ -131,13 +150,18 @@ async function submit(path: string, data: unknown) {
       <ElFormItem :label="member.id ? '重置密码' : '初始密码'" :required="!member.id"><ElInput v-model="member.password" type="password" autocomplete="new-password" maxlength="128" show-password :placeholder="member.id ? '留空则不修改' : '至少 16 位'" /></ElFormItem>
       <ElFormItem label="启用账号"><ElSwitch v-model="member.enabled" :active-value="1" :inactive-value="0" /></ElFormItem>
     </ElForm>
+    <ElForm v-else-if="page === 'categories'" label-position="top" @submit.prevent="submit('category',category)">
+      <ElFormItem label="分类标识" required><ElInput v-model="category.key" maxlength="32" :disabled="!!category.enabled" placeholder="例如 product_issue" autocomplete="off" /></ElFormItem>
+      <ElFormItem label="中文名称" required><ElInput v-model="category.zh" maxlength="40" /></ElFormItem>
+      <ElFormItem label="英文名称" required><ElInput v-model="category.en" maxlength="40" /></ElFormItem>
+    </ElForm>
     <ElForm v-else label-position="top" @submit.prevent="submit('snippet',snippet)">
       <ElFormItem label="标题" required><ElInput v-model="snippet.title" maxlength="60" /></ElFormItem>
       <ElFormItem label="回复内容" required><ElInput v-model="snippet.body" type="textarea" :rows="6" maxlength="4000" show-word-limit /></ElFormItem>
     </ElForm>
     <template #footer>
       <ElButton @click="dialog=false">取消</ElButton>
-      <ElButton type="primary" :loading="busy" @click="team ? submit('member',member) : submit('snippet',snippet)">保存</ElButton>
+      <ElButton type="primary" :loading="busy" @click="team ? submit('member',member) : page === 'categories' ? submit('category',category) : submit('snippet',snippet)">保存</ElButton>
     </template>
   </ElDialog>
 </template>

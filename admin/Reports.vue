@@ -2,7 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import { ElAlert, ElDatePicker, ElProgress, ElSegmented, ElSkeleton, ElStatistic, ElTable, ElTableColumn } from 'element-plus'
 import { api, errorMessage } from '../shared/browser.ts'
-import { categories } from '../shared/tickets.ts'
 import { reportDate, reportDayMs, reportMaxDays, type Report } from '../shared/desk.ts'
 
 const props = defineProps<{ refreshId: number }>()
@@ -66,7 +65,7 @@ watch([query, () => props.refreshId], async () => {
       <section>
         <h2>分类分布</h2>
         <ElTable :data="data.categories" empty-text="暂无工单">
-          <CategoryColumn label="分类" min-width="78"><template #default="{ row }">{{ categories[row.category][0] }}</template></CategoryColumn>
+          <CategoryColumn label="分类" min-width="78"><template #default="{ row }">{{ data.categoryLabels[row.category]?.[0] || row.category }}</template></CategoryColumn>
           <ElTableColumn label="工单占比" min-width="96"><template #default="{ row }"><ElProgress :percentage="Math.round(row.total * 100 / data.totals.total)" color="var(--el-color-success)" /></template></ElTableColumn>
           <ElTableColumn label="新建" prop="total" width="48" />
           <ElTableColumn label="已关闭" prop="closed" width="62" />

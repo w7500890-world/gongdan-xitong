@@ -156,7 +156,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
     if (get && op === 'context') return json(res, await store.ops.context(actor))
     if (get && op === 'rules') return json(res,await store.governance.list(actor,url.searchParams))
     if (get && op === 'mail') return json(res,await store.notifications.state(actor))
-    if (get && op === 'report') return json(res, await report(store.db, url.searchParams))
+    if (get && op === 'report') return json(res, await report(store.db, url.searchParams, await store.ops.categoryMap(false)))
     if (get && op === 'audit') {
       permit(actor,true)
       const q = (url.searchParams.get('q') || '').trim().slice(0,120)
@@ -195,7 +195,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
       return json(res, list)
     }
     if (post && actor.role === 'client') {
-      const input = await ticketInput(await readForm(req))
+      const input = await ticketInput(await readForm(req), await store.ops.categoryMap())
       await session?.check()
       const id = await store.create(actor,input,Date.now(),ip)
       return json(res, await store.detail(actor, id), 201)

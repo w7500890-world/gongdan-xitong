@@ -6,6 +6,8 @@ export const categories = {
   feedback: ['功能建议', 'Feedback'],
   other: ['其他', 'Other'],
 } as const
+export type CategoryLabels = readonly [string, string]
+export type CategoryMap = Record<string, CategoryLabels>
 export const priorities = {
   normal: ['标准', 'Standard'],
   high: ['紧急', 'Urgent'],
@@ -20,7 +22,7 @@ export const statuses = {
 export type Role = 'admin' | 'client'
 export type Status = keyof typeof statuses
 export type Priority = keyof typeof priorities
-export type Category = keyof typeof categories
+export type Category = string
 export type Action = 'reply' | 'close' | 'reopen' | 'process'
 export const PAGE_SIZE = 30
 export const MESSAGE_PAGE = 40
@@ -69,4 +71,5 @@ export interface TicketPage {
   user?: Pick<Actor,'id'|'name'>
   unreadTotal?: number
   nextDeadline?: number | null
+  categories?: CategoryMap
 }

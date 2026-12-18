@@ -6,9 +6,9 @@ import { ElAlert, ElButton, ElDrawer, ElEmpty, ElForm, ElFormItem, ElInput, ElOp
   ElTooltip, ElUpload, type UploadUserFile } from 'element-plus'
 import { Star, StarFilled, Paperclip, Download, Refresh, CircleCheck, RefreshRight, Promotion, EditPen, Timer } from '@element-plus/icons-vue'
 import { api, dateTime, downloadFile, errorMessage, fileSize } from '../shared/browser.ts'
-import { categories, priorities, statuses, extensions, MAX_FILES, MAX_BYTES, type Ticket } from '../shared/tickets.ts'
+import { priorities, statuses, extensions, MAX_FILES, MAX_BYTES, type Ticket } from '../shared/tickets.ts'
 import type { DeskDetail } from '../shared/desk.ts'
-import { batch, confirmAction, context, editable, fail, manager, operators, owner, statusType } from './state.ts'
+import { activeCategories, batch, categoryName, confirmAction, context, editable, fail, manager, operators, owner, statusType } from './state.ts'
 
 const props = defineProps<{ id: string; refreshId: number }>()
 const ElTableColumn = Column<Ticket>
@@ -159,13 +159,13 @@ async function mutate(action: string, value?: string | number | null) {
           </ElSelect>
         </ElFormItem>
         <ElFormItem label="分类"><ElSelect :model-value="ticket.category" @change="mutate('category',$event)">
-          <ElOption v-for="(v,k) in categories" :key="k" :label="v[0]" :value="k" />
+          <ElOption v-for="item in activeCategories" :key="item.key" :label="item.zh" :value="item.key" />
         </ElSelect></ElFormItem>
         <ElFormItem label="优先级"><ElSelect :model-value="ticket.priority" @change="mutate('priority',$event)">
           <ElOption v-for="(v,k) in priorities" :key="k" :label="v[0]" :value="k" />
         </ElSelect></ElFormItem>
       </ElForm>
-      <div v-else class="muted">{{ owner(ticket.assignee) }} · {{ categories[ticket.category][0] }} · {{ priorities[ticket.priority][0] }}</div>
+      <div v-else class="muted">{{ owner(ticket.assignee) }} · {{ categoryName(ticket.category) }} · {{ priorities[ticket.priority][0] }}</div>
       <div class="tools status-actions">
         <span v-if="ticket.deadline" :class="{ danger: ticket.deadline <= Date.now() }">响应截止 {{ dateTime(ticket.deadline) }}</span>
         <div class="spacer" />

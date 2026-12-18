@@ -1,6 +1,6 @@
 import type { Database } from './database.ts'
 import { randomInt } from 'node:crypto'
-import { categories, MESSAGE_PAGE, PAGE_SIZE, priorities } from '../shared/tickets.ts'
+import { MESSAGE_PAGE, PAGE_SIZE, priorities, type CategoryMap } from '../shared/tickets.ts'
 import { Governance } from './governance.ts'
 import { Notifications } from './notifications.ts'
 import { readFileSync } from 'node:fs'
@@ -50,8 +50,11 @@ export class Store {
   }
 
   list(actor: Actor, query = new URLSearchParams(), ip=''): Promise<TicketPage> {
-    if (actor.role === 'admin') return this.transaction(async () => await deskList(this.db, actor, await this.ops.policy(), query), false)
-    return this.transaction(async () => ({ ...await this.governance.snapshot(actor.id,ip), ...await customerList(this.db,actor,query), responseMinutes:(await this.ops.policy()).minutes }),false)
+    return this.transaction(async () => {
+      const categoryMap = await this.ops.categoryMap(actor.role === 'client')
+      if (actor.role === 'admin') return { ...await deskList(this.db, actor, await this.ops.policy(), query, categoryMap), categories: categoryMap }
+      return { ...await this.governance.snapshot(actor.id,ip), ...await customerList(this.db,actor,query,categoryMap), responseMinutes:(await this.ops.policy()).minutes, categories: categoryMap }
+    }, false)
   }
 
   async preference(actor: Actor, id: string, data: Record<string, unknown>) {
@@ -120,6 +123,7 @@ export class Store {
   async create(actor: Actor, input: NewTicket, now = Date.now(), ip='') {
     if (actor.role !== 'client') throw new HttpError(403, 'forbidden')
     return this.transaction(async () => {
+      await this.ops.requireCategory(input.category)
       await this.governance.enforce(actor,actor.id,ip,now,'create',false,!!input.files.length)
       const id = ticketId(now)
       await this.db.prepare(`INSERT INTO tickets(id,userId,name,email,title,category,priority,status,createdAt,updatedAt)
@@ -169,6 +173,7 @@ export class Store {
       else if (op === 'snippet') await this.ops.saveSnippet(actor,data)
       else if (op === 'policy') await this.ops.savePolicy(actor,data)
       else if (op === 'rules') await this.governance.save(actor,data)
+      else if (op === 'category') await this.ops.saveCategory(actor,data)
       else if (op === 'mail') await this.notifications.save(actor,data)
       else throw new HttpError(404, 'notFound')
     })
@@ -202,7 +207,7 @@ export class Store {
           await this.db.prepare('INSERT INTO notes(ticket,author,body,time) VALUES(?,?,?,?)').run(id, actor.name, text(value, 4000), now)
           await this.ops.audit(actor, '内部备注', id)
         } else if (action === 'priority' || action === 'category') {
-          const labels: Record<string, readonly string[]> = action === 'priority' ? priorities : categories
+          const labels: CategoryMap | Record<string, readonly string[]> = action === 'priority' ? priorities : await this.ops.categoryMap(false)
           check(typeof value === 'string' && Object.hasOwn(labels, value))
           await this.db.prepare(`UPDATE tickets SET ${action}=? WHERE id=?`).run(value, id)
           await this.ops.audit(actor, action === 'priority' ? '调整优先级' : '修改分类', id, `${labels[t[action]][0]} → ${labels[value][0]}`)

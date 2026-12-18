@@ -1,7 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import { isUtf8 } from 'node:buffer'
-import { categories, priorities, MAX_FILES, MAX_BYTES, extensions } from '../shared/tickets.ts'
-import type { Category, Priority } from '../shared/tickets.ts'
+import { priorities, MAX_FILES, MAX_BYTES, extensions } from '../shared/tickets.ts'
+import type { Category, CategoryMap, Priority } from '../shared/tickets.ts'
 import { sensitive } from '../shared/privacy.ts'
 
 export class HttpError extends Error {
@@ -82,11 +82,11 @@ export async function replyInput(data: FormData, required = false): Promise<Repl
   return { text: text.trim(), files }
 }
 
-export async function ticketInput(data: FormData): Promise<NewTicket> {
+export async function ticketInput(data: FormData, categoryMap: CategoryMap): Promise<NewTicket> {
   const category = data.get('category')
   const priority = data.get('priority')
   const title = data.get('title')
-  if (typeof category !== 'string' || !Object.hasOwn(categories, category) ||
+  if (typeof category !== 'string' || !Object.hasOwn(categoryMap, category) ||
       typeof priority !== 'string' || !Object.hasOwn(priorities, priority) ||
       typeof title !== 'string' || !title.trim() || title.length > 100 || /[\r\n]/.test(title)) {
     throw new HttpError(400, 'invalid')

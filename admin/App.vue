@@ -25,7 +25,7 @@ const queues = [
 ] as const
 const tools = [
   { id: 'report', title: '数据报表', icon: Histogram },
-  { id: 'snippets', title: '快捷回复', icon: ChatLineSquare },
+  { id: 'snippets', title: '快捷回复', icon: ChatLineSquare }, { id: 'categories', title: '工单分类', icon: List },
   { id: 'team', title: '团队与权限', icon: Avatar }, { id: 'policy', title: '服务策略', icon: Setting },
   { id:'rules', title:'额度与黑名单',icon:Lock },
   { id: 'audit', title: '操作日志', icon: List }, {id:'settings',title:'系统设置',icon:Tools},

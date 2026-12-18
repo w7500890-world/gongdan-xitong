@@ -2,17 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Plus, X, LoaderCircle, ChevronDown, Info, CircleX } from '@lucide/vue'
 import { notify } from '../shared/feedback.ts'
-import { categories, priorities, type Conversation, type Category, type Priority } from '../shared/tickets.ts'
+import { priorities, type CategoryMap, type Conversation, type Category, type Priority } from '../shared/tickets.ts'
 import { api, errorMessage, label, t } from '../shared/browser.ts'
 import FilePicker from './FilePicker.vue'
 import { sensitive, redact } from '../shared/privacy.ts'
 import { restoreDraft, storeDraft } from './drafts.ts'
 
-const props = defineProps<{ userId: number; minutes?: Record<Priority, number>; noUpload?:boolean; blocked:string }>()
+const props = defineProps<{ userId: number; minutes?: Record<Priority, number>; categories: CategoryMap; noUpload?:boolean; blocked:string }>()
 const emit = defineEmits<{ close: []; created: [Conversation]; refresh:[] }>()
 const dialog = ref<HTMLDialogElement>()
-const saved = restoreDraft(props.userId,'new')
-const category = ref<Category>(saved?.category || 'account')
+const saved = restoreDraft(props.userId,'new',props.categories)
+const firstCategory = () => Object.keys(props.categories)[0] || 'account'
+const category = ref<Category>(saved?.category && Object.hasOwn(props.categories, saved.category) ? saved.category : firstCategory())
 const priority = ref<Priority>(saved?.priority || 'normal')
 const title = ref(saved?.title || '')
 const text = ref(saved?.text || '')
@@ -23,7 +24,7 @@ watch([title,text,category,priority], () => {
 })
 function resetDraft() {
   title.value = text.value = ''
-  category.value = 'account'
+  category.value = firstCategory()
   priority.value = 'normal'
   files.value = []
   restored.value = false
@@ -84,7 +85,7 @@ async function submit() {
           <span class="required">{{ t('工单分类','Category') }}</span>
           <span class="select-wrap">
             <select v-model="category" required>
-              <option v-for="(name, key) in categories" :key="key" :value="key">{{ label(name) }}</option>
+              <option v-for="(name, key) in props.categories" :key="key" :value="key">{{ label(name) }}</option>
             </select><ChevronDown :size="16" />
           </span>
         </label>

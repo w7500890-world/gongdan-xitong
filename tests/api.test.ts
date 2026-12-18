@@ -58,6 +58,19 @@ test('updates reject non-owner access, cross-origin requests, untrusted argument
   assert.equal((await send(f.adminURL,'desk/member',key,JSON.stringify(account))).status,200)
   assert.equal((await send(f.adminURL,route,await login(f.adminURL,account.password,account.login))).status,403)
 })
+test('ticket categories can be added, used by clients, and retired without losing history', async t => {
+  const store = await testStore()
+  t.after(() => store.db.close())
+  await store.ops.saveCategory(support, { key: 'product_issue', zh: '产品问题', en: 'Product issues' })
+  assert.equal((await store.ops.categoryMap()).product_issue?.[0], '产品问题')
+  const id = await store.create({ role: 'client', id: 1, name: 'User', email: '' },
+    { title: 'custom', category: 'product_issue', priority: 'normal', text: 'test', files: [] })
+  await store.ops.saveCategory(support, { key: 'product_issue', remove: true })
+  assert.equal((await store.ops.categoryMap(false)).product_issue?.[1], 'Product issues')
+  await assert.rejects(() => store.create({ role: 'client', id: 1, name: 'User', email: '' },
+    { title: 'custom', category: 'product_issue', priority: 'normal', text: 'test', files: [] }), /invalid/)
+  assert.equal((await store.detail(support, id)).category, 'product_issue')
+})
 test('update tasks require a fresh reviewed SHA, can only be claimed once and enforce ordering',async t=>{
   const s=await testStore()
   t.after(()=>s.db.close())

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from 'vue'
 import { ArrowLeft, ChevronUp, CircleCheck, CircleX, TriangleAlert, Info, Copy, Download, FileText, LoaderCircle, RotateCw, Send, ShieldCheck, Clock3 } from '@lucide/vue'
-import { categories, priorities, type Action, type Attachment, type Conversation, type Message } from '../shared/tickets.ts'
+import { priorities, type Action, type Attachment, type CategoryMap, type Conversation, type Message } from '../shared/tickets.ts'
 import { t, label, dateTime, errorMessage, fileSize, api, downloadFile } from '../shared/browser.ts'
 import FilePicker from './FilePicker.vue'
 import StatusTag from './StatusTag.vue'
@@ -9,7 +9,7 @@ import { sensitive, redact } from '../shared/privacy.ts'
 import { restoreDraft, storeDraft } from './drafts.ts'
 import type { Tone } from '../shared/feedback.ts'
 
-const props = defineProps<{ ticket: Conversation; restrictions:string[]; atLimit:boolean }>()
+const props = defineProps<{ ticket: Conversation; categories: CategoryMap; restrictions:string[]; atLimit:boolean }>()
 const emit = defineEmits<{ back: []; updated: [Conversation]; notify: [string, Tone?]; refresh: []; older: [Conversation] }>()
 const drafts = ref<Record<string, { text: string; files: File[] }>>({})
 const draft = computed(() => drafts.value[props.ticket.id])
@@ -109,7 +109,7 @@ function eventText(m: Message) {
         </div>
         <h2>{{ ticket.title }}</h2>
         <div class="ticket-meta secondary">
-          {{ label(categories[ticket.category]) }} <span>·</span>
+          {{ label(props.categories[ticket.category] || [ticket.category, ticket.category]) }} <span>·</span>
           <time :title="t('创建于','Created') + ' ' + dateTime(ticket.createdAt)"><span>{{ t('创建于','Created') }} </span>{{ dateTime(ticket.createdAt) }}</time>
           <span v-if="ticket.priority !== 'normal'" :class="ticket.priority">· {{ label(priorities[ticket.priority]) }}</span>
         </div>

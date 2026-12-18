@@ -1,11 +1,11 @@
 import type { Database } from './database.ts'
-import { categories, priorities, statuses, PAGE_SIZE, type Actor, type Ticket } from '../shared/tickets.ts'
+import { priorities, statuses, PAGE_SIZE, type Actor, type CategoryMap, type Ticket } from '../shared/tickets.ts'
 
 const unread = `EXISTS(SELECT 1 FROM messages m WHERE m.ticket=t.id AND m.role='admin'
   AND m.action='reply' AND m.id>coalesce(c.seen,0))`
 const joined = ' FROM tickets t LEFT JOIN customer_flags c ON c.ticket=t.id WHERE t.userId=?'
 
-export async function customerList(db: Database, actor: Actor, query: URLSearchParams) {
+export async function customerList(db: Database, actor: Actor, query: URLSearchParams, categories: CategoryMap) {
   const where: string[] = []
   const args: (string | number)[] = [actor.id]
   for (const [field, labels] of Object.entries({ status: statuses, category: categories, priority: priorities })) {

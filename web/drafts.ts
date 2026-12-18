@@ -1,5 +1,5 @@
 import { sensitive } from '../shared/privacy.ts'
-import { categories, priorities, type Category, type Priority } from '../shared/tickets.ts'
+import { categories, priorities, type Category, type CategoryMap, type Priority } from '../shared/tickets.ts'
 
 export type Draft = { text: string; title?: string; category?: Category; priority?: Priority }
 const prefix = `tickets.drafts:${location.pathname}:`
@@ -26,7 +26,7 @@ export function takeView(user: number) {
   } catch { /* ignore stale or invalid navigation data */ }
 }
 
-export function restoreDraft(user: number, scope: string): Draft | undefined {
+export function restoreDraft(user: number, scope: string, categoryMap: CategoryMap = categories): Draft | undefined {
   try {
     const key = `${prefix}${user}:${scope}`
     const raw = sessionStorage.getItem(key)
@@ -34,7 +34,7 @@ export function restoreDraft(user: number, scope: string): Draft | undefined {
     const data = JSON.parse(raw)
     if (data.until > Date.now() && typeof data.text === 'string' && data.text.length <= 8000 &&
       (data.title === undefined || (typeof data.title === 'string' && data.title.length <= 100)) &&
-      (!data.category || Object.hasOwn(categories,data.category)) && (!data.priority || Object.hasOwn(priorities,data.priority))) return data
+      (!data.category || Object.hasOwn(categoryMap,data.category)) && (!data.priority || Object.hasOwn(priorities,data.priority))) return data
     sessionStorage.removeItem(key)
   } catch { /* storage may be disabled by the host */ }
 }

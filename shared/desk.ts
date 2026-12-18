@@ -1,4 +1,4 @@
-import type { Category, Priority, Ticket, TicketPage, Message } from './tickets.ts'
+import type { Category, CategoryMap, Priority, Ticket, TicketPage, Message } from './tickets.ts'
 
 export const levels = { manager: '管理员', agent: '客服' } as const
 export type Level = keyof typeof levels
@@ -14,12 +14,19 @@ export interface Policy {
   minutes: Record<Priority, number>
   routes: Partial<Record<Category, number>>
 }
+export interface TicketCategory {
+  key: string
+  zh: string
+  en: string
+  enabled: number
+}
 export interface Snippet { id: number; title: string; body: string }
 export interface Context {
   me: Member & { level: Level }
   members: Member[]
   policy: Policy
   snippets: Snippet[]
+  categories: TicketCategory[]
 }
 export interface DeskTicket extends Ticket {
   assignee: number | null
@@ -45,6 +52,7 @@ export const reportDate = (ms = Date.now()) => new Date(ms + 8 * 3600000).toISOS
 export interface Report {
   totals: { total: number; closed: number; answered: number; avgMinutes: number; onTime: number }
   categories: { category: Category; total: number; closed: number }[]
+  categoryLabels: CategoryMap
   days: { day: string; total: number; closed: number; answered: number }[]
   agents: { operator: string; replies: number; closed: number }[]
 }
