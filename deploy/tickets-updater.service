@@ -1,0 +1,19 @@
+[Unit]
+Description=Ticket system update agent
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tickets-deploy
+WorkingDirectory=/opt/gongdan-xitong
+ExecStart=/usr/bin/node scripts/updater.ts
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+Environment=GIT_TERMINAL_PROMPT=0
+
+[Install]
+WantedBy=multi-user.target

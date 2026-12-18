@@ -1,0 +1,37 @@
+{
+  "name": "sub2api-tickets",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build && vite build --mode admin",
+    "test": "node --test tests/*.test.ts",
+    "bench": "node scripts/bench.ts",
+    "test:ui": "npm run build && node --test tests/browser.e2e.ts",
+    "demo": "npm run build && node scripts/demo.ts",
+    "preview:up": "node scripts/preview-password.ts && docker compose -f compose.preview.yaml up -d --build --wait",
+    "preview:stop": "docker compose -f compose.preview.yaml stop",
+    "start": "node server/main.ts",
+    "stack:init": "node scripts/setup.ts",
+    "stack:up": "docker compose --env-file .data/production.env -f compose.stack.yaml up -d --build --wait"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "2.3.2",
+    "@lucide/vue": "1.94.0",
+    "element-plus": "2.14.9",
+    "nodemailer": "10.6.7",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.19.5",
+    "@types/nodemailer": "8.0.2",
+    "@vitejs/plugin-vue": "6.1.1",
+    "typescript": "~5.9.3",
+    "vite": "8.4.4",
+    "vue-tsc": "3.4.3"
+  }
+}

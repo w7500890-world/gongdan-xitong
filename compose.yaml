@@ -1,0 +1,28 @@
+name: sub2api-tickets
+
+services:
+  tickets:
+    build:
+      context: .
+      args:
+        TICKETS_REVISION: ${TICKETS_REVISION:-}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - tickets-data:/data
+    environment:
+      SUB2API_API_BASE: ${SUB2API_API_BASE:?Set SUB2API_API_BASE in .env}
+      CLIENT_TRUSTED_PROXY: ${CLIENT_TRUSTED_PROXY:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    ports:
+      - "${CLIENT_BIND:-127.0.0.1}:${CLIENT_PORT:-8787}:8080"
+
+volumes:
+  tickets-data:

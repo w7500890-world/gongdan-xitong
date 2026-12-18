@@ -1,0 +1,30 @@
+# Standalone local preview. Never merge with compose.yaml or expose to the public.
+name: sub2api-tickets-preview
+
+x-preview: &preview
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - preview-data:/data
+
+services:
+  tickets:
+    <<: *preview
+    build:
+      context: .
+      target: preview-client
+    environment:
+      LOCAL_TICKET_PREVIEW: "1"
+      ADMIN_PASSWORD_FILE: /run/secrets/preview_admin
+    secrets: [preview_admin]
+    ports:
+      - "127.0.0.1:8797:8080"
+
+secrets:
+  preview_admin:
+    file: ./.data/preview-admin.password
+
+volumes:
+  preview-data:

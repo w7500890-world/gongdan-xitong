@@ -1,0 +1,41 @@
+dialog, #app .gate { border: 1px solid var(--line); border-radius: 20px; color: var(--text); background: var(--paper); }
+dialog { padding: 0; width: min(560px, 94vw); max-width: none; max-height: none; box-shadow: 0 20px 70px #0003; }
+dialog::backdrop { background: #080b1199; backdrop-filter: blur(5px); }
+dialog form { display: flex; flex-direction: column; max-height: 92dvh; }
+dialog header, dialog footer { display: flex; gap: 10px; align-items: center; padding: 18px 23px; }
+dialog header { border-bottom: 1px solid var(--line); }
+dialog footer { border-top: 1px solid var(--line); background: var(--chat); justify-content: flex-end; padding-block: 16px; }
+dialog .fields { padding: 21px 23px; display: flex; flex-direction: column; gap: 17px; overflow-y: auto; }
+.fields label, .fields .field { display: flex; flex-direction: column; gap: 7px; font-weight: 600; font-size: 13px; }
+.required::after { content: '*'; color: var(--hot); float: right; }
+.fields textarea, .fields select, .fields input { font-size: 14px; max-height: 32dvh; }
+.select-wrap { display: block; position: relative; }
+.select-wrap svg { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.fields select { appearance: none; padding-right: 32px; text-overflow: ellipsis; cursor: pointer; }
+.calls { margin-top: -8px; }
+.calls small { display: block; margin-top: 6px; }
+dialog footer .btn, .gate .btn { padding: 0 18px; font-size: 14px; height: 38px; }
+#app .gate { width: min(375px,94vw); padding: 36px 30px; box-shadow: 0 8px 48px #16223908; }
+.gate p { color: var(--muted); }
+@media (max-width: 560px) {
+  dialog { width: calc(100% - 32px); border-radius: 23px; }
+  dialog header, dialog .fields, dialog footer { padding: 23px 25px; }
+  dialog header h2 { font-size: 19px; }
+  dialog .fields { gap: 17px; }
+  .fields label, .fields .field { font-size: 16px; gap: 7px; }
+  .fields textarea, .fields select, .fields input { font-size: 16px; line-height: 1.3; border-radius: 12px; }
+  .fields textarea { min-height: 102px; }
+  .fields select, .fields input { min-height: 44px; }
+  dialog footer { padding-block: 17px; }
+  dialog footer .btn { font-size: 16px; height: 42px; }
+  dialog footer .btn.primary { min-width: 136px; }
+  dialog .btn.attach { background: var(--paper); font-size: 14px; font-weight: 600; }
+  dialog .file-hint { display: none; }
+  dialog::backdrop { background: #111b; backdrop-filter: blur(9px); }
+}
+@media (max-width: 380px), (max-height: 730px) {
+  dialog header, dialog .fields, dialog footer { padding: 13px 16px; }
+  dialog .fields { gap: 11px; }
+  dialog footer .btn { padding-inline: 12px; }
+  dialog footer .btn.primary { min-width: 0; }
+}
