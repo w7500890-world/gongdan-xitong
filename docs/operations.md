@@ -109,6 +109,8 @@ curl -fsS http://127.0.0.1:8787/tickets/healthz
 
 ## 4. 主站菜单与后台
 
+如同时使用独立的文档系统，完整编排的 Nginx 已为 `/docs/` 预留同源入口。主站启动后，在文档项目的 `.env` 中设置 `DOCS_NETWORK=tickets-live_internal`、`DOCS_NETWORK_EXTERNAL=true` 和 `TRUSTED_PROXY=172.30.211.30`（按实际网络与网关地址修改），再启动文档编排。网关按请求解析 `docs:8080`，无需等待文档服务即可启动。确认主站 `/docs/healthz` 返回 `{"ok":true}` 后，将文档菜单指向主站的 `/docs/` 完整 URL，不能直接填独立端口。停止整套主站并移除网络前，先停止并移除文档容器。
+
 1. 在 Sub2API 系统设置创建用户可见的自定义菜单，名称“工单支持”，站内嵌入 URL `https://api.example.com/tickets/`。协议、主机、端口必须相同。不要手动拼接 token。可另建仅管理员可见的 `/tickets/admin/` 菜单；仍须单独登录工单后台。
 2. 菜单令牌优先，仅在没有传入 `token` 时尝试同源 `auth_token`。页面清理查询参数，先验证 `/tickets/api/session`，后加载列表。每次请求由固定上游 `/auth/me` 核验；`user_id` 只能用于一致性校验。支持中英文、明暗主题及菜单内切换。
 3. 使用 `admin` 和工单环境密码首次登录。「系统设置 → 管理入口」只填写段名（如 `support`）；更改后入口为 `/tickets/support/`，旧入口失效，全部员工需重新登录。同步更新管理员菜单。忘记入口时可在容器内只读查询：
