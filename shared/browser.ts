@@ -9,11 +9,11 @@ const admin = root.dataset.role === 'admin'
 export const demo = !admin && root.dataset.demo === 'true'
 export const embedded = self !== top
 const sessionKey = 'tickets.admin.session:' + location.pathname
+let rememberedDesk = false
 const customer = !admin && !demo
 let userHint = customer ? params.get('user_id') : null
 const authError = ref('')
-const hasMenuToken = params.has('token')
-let menuCredential = admin && embedded && params.getAll('token').length===1 ? params.get('token') || '' : ''
+const hasMenuToken = customer && params.has('token')
 let token = customer ? params.get('token') || '' : ''
 if (customer && (params.getAll('token').length > 1 || params.getAll('user_id').length > 1 || (hasMenuToken && !token))) {
   authError.value = 'auth'
@@ -29,26 +29,20 @@ initAppearance(params, admin, embedded)
 function storedToken() {
   try { return localStorage.getItem('auth_token') || '' } catch { return '' }
 }
-const hostCredential = () => storedToken() || menuCredential
-export const canRemember = ref(admin && window.isSecureContext && (!embedded || !!hostCredential()))
+export const canRemember = ref(admin && window.isSecureContext)
 const deskEvents = admin && typeof BroadcastChannel!=='undefined' ? new BroadcastChannel('tickets.desk:'+location.pathname) : null
 if (admin) {
   // A temporary login stays in its tab. Only an opted-in, server-verified
   // device can be restored in both the menu and a standalone tab.
   if (!embedded) {
-    try { token = sessionStorage.getItem(sessionKey) || '' } catch { /* memory only */ }
+    try {
+      const saved = sessionStorage.getItem(sessionKey)
+      if (saved?.split('.').length===3) token=saved
+      else if (saved) sessionStorage.removeItem(sessionKey)
+    } catch { /* memory only */ }
   }
-  if (storedToken()) menuCredential = ''
-  window.addEventListener('pagehide', () => { if (embedded || token.startsWith('device.')) setSession('') })
+  window.addEventListener('pagehide', () => { if (embedded || rememberedDesk) setSession('') })
   window.addEventListener('pageshow', e => { if (e.persisted) void restoreDesk() })
-  window.addEventListener('storage', e => {
-    if (e.storageArea === localStorage && (e.key === null || e.key === 'auth_token')) {
-      menuCredential = ''
-      canRemember.value = window.isSecureContext && (!embedded || !!hostCredential())
-      setSession('')
-      if (e.newValue) void restoreDesk()
-    }
-  })
   deskEvents?.addEventListener('message', e => {
     if (e.data==='logout') setSession('')
     if (e.data==='remember') { setSession(''); void restoreDesk() }
@@ -97,13 +91,14 @@ export async function verifyCustomer() {
     if (attempt === revision) verifying.value = false
   }
 }
-export function setSession(key: string) {
+export function setSession(key: string, remembered=false) {
   revision++
   token = key
+  rememberedDesk = remembered
   verifying.value = retryAuth.value = false
   authorized.value = admin && !!token
   if (admin && !embedded) {
-    try { key && !key.startsWith('device.') ? sessionStorage.setItem(sessionKey,key) : sessionStorage.removeItem(sessionKey) } catch { /* memory only */ }
+    try { key && !remembered ? sessionStorage.setItem(sessionKey,key) : sessionStorage.removeItem(sessionKey) } catch { /* memory only */ }
   }
 }
 
@@ -113,7 +108,7 @@ export async function restoreDesk() {
   verifying.value = true
   try {
     const {key} = await api<{key:string}>('restore','')
-    if (start===revision && key) setSession(key)
+    if (start===revision && key) setSession(key,true)
   } catch { /* A failed restore never grants access. Allow a fresh login. */ }
   finally { if (start===revision) verifying.value = false }
 }
@@ -123,7 +118,7 @@ export async function signIn(login:string, password:string, remember:boolean) {
   const res = await request('login',password,undefined,{login,remember})
   const {key} = await res.json()
   if (start===revision) {
-    setSession(key)
+    setSession(key,remember)
     if (remember) {
       try { sessionStorage.removeItem(sessionKey) } catch { /* memory only */ }
       deskEvents?.postMessage('remember')
@@ -132,7 +127,7 @@ export async function signIn(login:string, password:string, remember:boolean) {
 }
 
 export async function signOut() {
-  const remembered = token.startsWith('device.')
+  const remembered = rememberedDesk
   await api('logout','')
   setSession('')
   if (remembered) deskEvents?.postMessage('logout')
@@ -154,6 +149,8 @@ const errors = computed<Record<string, string>>(() => ({
   updateOffline: '宿主机更新服务未连接。',
   conflict: '设置已被修改，请刷新后重试。',
   mailConfig: '请先配置 SMTP 服务和有效的收件地址。',
+  serviceDisabled: t('工单服务暂未开放，请稍后再试。','Tickets are temporarily unavailable. Try again later.'),
+  newTicketsDisabled: t('当前暂不允许新建工单。','New tickets are currently disabled.'),
   invalid: t('请检查必填内容和字数限制。', 'Check required fields and text length.'),
   password: t('账号或密码不正确', 'Incorrect credentials'),
   forbidden: t('无权执行此操作', 'Permission denied'),
@@ -170,6 +167,7 @@ const errors = computed<Record<string, string>>(() => ({
   internal: t('请求失败，请稍后重试。', 'Request failed. Please try again.'),
 }))
 export const authFailure = computed(() => authError.value && errors.value[authError.value])
+export const serviceDisabled = computed(() => authError.value === 'serviceDisabled')
 export function errorMessage(err: unknown) {
   const code = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
   return Object.hasOwn(errors.value, code) ? errors.value[code] : errors.value.internal
@@ -183,11 +181,6 @@ async function request(path: string, body?: FormData | string, version?: number,
   if (userHint !== null) headers.set('X-Ticket-Expected-User', /^\d{1,16}$/.test(userHint) ? userHint : 'invalid')
   if (login) headers.set('X-Ticket-Login', login)
   if (remember) headers.set('X-Ticket-Remember','1')
-  if (admin && embedded) headers.set('X-Ticket-Embedded','1')
-  if (admin && (remember || path==='restore' || token.startsWith('device.'))) {
-    const host = hostCredential()
-    if (host) headers.set('X-Ticket-Host-Token',host)
-  }
   if (etag) headers.set('If-None-Match',etag)
   if (token) headers.set('Authorization', 'Bearer ' + token)
   if (version !== undefined) headers.set('If-Match', `"${version}"`)
@@ -199,6 +192,14 @@ async function request(path: string, body?: FormData | string, version?: number,
   if (etag && res.status === 304) return res
   if (!res.ok) {
     const data = await res.json().catch(() => null)
+    if (res.status === 423 && data?.error === 'serviceDisabled' && !admin && start === revision) {
+      revision++
+      authError.value = 'serviceDisabled'
+      verifying.value = false
+      retryAuth.value = true
+      authorized.value = false
+      throw new Error(authError.value)
+    }
     if (res.status === 401 && path !== 'login' && start === revision) {
       authError.value = data?.error === 'accountMismatch' ? 'accountMismatch' : 'auth'
       setSession('')

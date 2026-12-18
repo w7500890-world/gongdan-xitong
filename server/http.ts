@@ -11,7 +11,7 @@ import { PAGE_SIZE } from '../shared/tickets.ts'
 import type { Store } from './store.ts'
 
 type Client = { role: 'client'; api: Pick<Sub2Api, 'verify'>; preview?: boolean; menuOnly?: boolean }
-type Desk = { role: 'admin'; admin: AdminAuth; api?: Pick<Sub2Api, 'verify'> }
+type Desk = { role: 'admin'; admin: AdminAuth }
 type Auth = Client | Desk
 type App = { role:'app'; client:Client; desk:Desk; proxy:string }
 
@@ -30,17 +30,7 @@ function json(res: ServerResponse, data: unknown, status = 200) {
 const assetTypes = { js: 'text/javascript', css: 'text/css', woff: 'font/woff', ttf: 'font/ttf' }
 
 function deskDevice(req:IncomingMessage, res:ServerResponse) {
-  const menu = req.headers['x-ticket-embedded']==='1'
-  const hostToken = String(req.headers['x-ticket-host-token'] || '')
-  const cookies = req.headers.cookie?.split(';').map(part=>part.trim()) || []
-  function read(name:string) {
-    const token = cookies.find(part=>part.startsWith(name+'='))?.slice(name.length+1) || ''
-    return /^[a-f0-9]{64}$/.test(token) ? token : ''
-  }
-  // A legacy menu device is still bound to its verified host user. Never fall
-  // back to a second account when the new shared cookie is present.
-  const current = read('ticket_desk'), legacy = read('ticket_menu')
-  const value = current || (hostToken ? legacy : '')
+  const value = req.headers.cookie?.match(/(?:^|;\s*)ticket_desk=([a-f0-9]{64})(?:;|$)/)?.[1] || ''
   const host = req.headers.host || ''
   const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)
   const secure = !local || req.headers['x-forwarded-proto']==='https'
@@ -52,22 +42,12 @@ function deskDevice(req:IncomingMessage, res:ServerResponse) {
   }
   // The browser's default path is the external desk API directory, including any proxy prefix.
   async function replace(desk:Desk,store:Store,token='') {
-    if (!token && !current && !legacy) return
-    await desk.admin.forget(current,store.db)
-    await desk.admin.forget(legacy,store.db)
+    if (!token && !value) return
+    await desk.admin.forget(value,store.db)
     const flags=`HttpOnly; SameSite=Strict${secure?'; Secure':''}`
-    const headers=[`ticket_desk=${token}; Max-Age=${token?deviceLifetime:0}; ${flags}`]
-    if (legacy) headers.push(`ticket_menu=; Max-Age=0; ${flags}`)
-    res.setHeader('Set-Cookie',headers)
+    res.setHeader('Set-Cookie',`ticket_desk=${token}; Max-Age=${token?deviceLifetime:0}; ${flags}`)
   }
-  async function hostUser(desk:Desk, store:Store) {
-    if (!menu && !hostToken) return 0
-    if (!desk.api || !hostToken) throw new HttpError(401,'auth')
-    const actor = await desk.api.verify(hostToken,req)
-    await customerSession(store.db,hostToken,actor.id).check()
-    return actor.id
-  }
-  return {value,hostToken,sameOrigin,replace,hostUser,hasCookie:!!(current || legacy),menu}
+  return {value,sameOrigin,replace}
 }
 
 async function sendPage(res: ServerResponse, path: string, auth: Auth) {
@@ -104,15 +84,13 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
   const device = auth.role==='admin' ? deskDevice(req,res) : undefined
   const verifyDesk = async () => {
     if (auth.role!=='admin') throw new HttpError(403,'forbidden')
-    if (token.startsWith('device.') && device?.menu && !device.hostToken) throw new HttpError(401,'auth')
-    return auth.admin.verify(token,store.db,device?.value,device?.hostToken)
+    return auth.admin.verify(token,store.db,device?.value)
   }
   if (restoreRequest && auth.role==='admin' && device) {
     device.sameOrigin()
     if (!device.value) return json(res,{key:''})
     try {
-      const uid = await device.hostUser(auth,store)
-      const key = await auth.admin.restore(device.value,store.db,uid,device.hostToken)
+      const key = await auth.admin.restore(device.value,store.db)
       return json(res,{key})
     } catch (e) {
       if (!(e instanceof HttpError && e.status===401)) throw e
@@ -121,7 +99,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
   }
   if (loginRequest && auth.role === 'admin' && device) {
     const remember = req.headers['x-ticket-remember']==='1'
-    if (remember || device.hasCookie) device.sameOrigin()
+    if (remember || device.value) device.sameOrigin()
     const login = String(req.headers['x-ticket-login'] || '').trim().toLowerCase()
     check(/^[a-z0-9_.@-]{2,48}$/.test(login))
     const password = (await readBody(req, 1024)).toString('utf8')
@@ -133,13 +111,12 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
       throw e
     })
     try {
-      const uid = remember ? await device.hostUser(auth,store) : 0
       const staff = await auth.admin.verify(key,store.db)
-      const saved = remember ? await auth.admin.remember(key,store.db,uid,device.hostToken) : null
+      const saved = remember ? await auth.admin.remember(key,store.db) : null
       await device.replace(auth,store,saved?.cookie)
       await store.ops.audit(staff,'登录',login,remember?'保持登录 30 天':'')
       return json(res,{key:saved?.key || key})
-    } catch (e) { auth.admin.logout(key); throw e }
+    } catch (e) { await auth.admin.logout(key); throw e }
   }
   const actor = auth.role === 'admin' ? await verifyDesk() : await auth.api.verify(token,req)
   if (actor.role !== auth.role) throw new HttpError(403,'forbidden')
@@ -151,12 +128,13 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
     return json(res,{ok:true})
   }
   await session?.check()
-  if (get && path==='/api/session' && actor.role==='client') return json(res,{id:actor.id})
+  if (auth.role==='client') {
+    await store.governance.requireService(post && path==='/api/tickets')
+    if (get && path==='/api/session') return json(res,{id:actor.id})
+  }
   if (post && path === '/api/logout' && auth.role === 'admin') {
-    auth.admin.logout(token)
-    if (device?.value && token.startsWith('device.')) {
-      await device.replace(auth,store)
-    }
+    const kind=await auth.admin.logout(token)
+    if (kind==='device') await device!.replace(auth,store)
     await store.ops.audit(actor, '退出', '后台')
     return json(res, { ok: true })
   }
@@ -191,7 +169,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
     }
     if (post) {
       const data = await readObject(req)
-      if (op==='mail' && data.smtp!==undefined) device!.sameOrigin()
+      if ((op==='mail' && data.smtp!==undefined) || (op==='rules' && data.service!==undefined)) device!.sameOrigin()
       const hash = op === 'member' ? await memberHash(actor,data) : null
       await verifyDesk()
       if (op === 'batch') await store.batch(actor,data)
@@ -266,7 +244,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
 
 export function unifiedServer(store: Store, api: Client['api'], admin: AdminAuth, proxy = '', preview = false) {
   return makeServer(store,{ role:'app',proxy,client:{role:'client',api,preview,menuOnly:!preview},
-    desk:{role:'admin',admin,api} })
+    desk:{role:'admin',admin} })
 }
 
 export function makeServer(store: Store, app: Auth | App) {

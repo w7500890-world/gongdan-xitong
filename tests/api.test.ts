@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { decodeJwt, SignJWT } from 'jose'
+import { scryptSync } from 'node:crypto'
 import { fixture } from './fixture.ts'
 import type { Conversation } from '../shared/tickets.ts'
 import type { Context, DeskDetail, DeskPage, Report } from '../shared/desk.ts'
@@ -7,7 +9,7 @@ import { testStore } from './database.ts'
 import { Operations } from '../server/operations.ts'
 import { advanceUpdate, claimUpdate, queueUpdate, updateStatus } from '../server/updates.ts'
 import { deskPath } from '../server/entry.ts'
-import { AdminAuth, support } from '../server/auth.ts'
+import { AdminAuth, passwordHash, support } from '../server/auth.ts'
 import { report } from '../server/reports.ts'
 import { makeServer } from '../server/http.ts'
 import { redact, sensitive } from '../shared/privacy.ts'
@@ -107,7 +109,7 @@ test('report ranges use inclusive Beijing calendar days for tickets and operator
     'from=2024-03-01&to=2024-03-02','from=2022-01-01&to=2024-01-01']) await assert.rejects(()=>view(q),/reportRange/)
 })
 
-test('remembered device needs its cookie, the verified menu identity and a valid, unrevoked session',async t=>{
+test('remembered admin JWT requires its own cookie and survives customer logout until explicitly revoked',async t=>{
   const f=await fixture(true)
   t.after(f.close)
   const a=f.adminURL
@@ -123,30 +125,27 @@ test('remembered device needs its cookie, the verified menu identity and a valid
   assert.equal((await send(a,'desk/context','',undefined,standalone)).status,401)
   assert.equal((await send(a,'restore','','',{...standalone,'sec-fetch-site':'cross-site'})).status,403)
   const restore=async (headers:Record<string,string>)=>(await (await send(a,'restore','','',headers)).json()).key
-  assert.equal(await restore(standalone),key)
-  const host={'x-ticket-embedded':'1','x-ticket-host-token':'alice'}
-  assert.equal(await restore({...standalone,...host}),'')
-  const frame=await send(a,'login','',f.password,{...request,...host})
-  const menu={...same,...host,cookie:frame.headers.get('set-cookie')!.split(';')[0]}
-  const embedded=(await frame.json()).key
-  assert.equal(await restore(menu),embedded)
-  assert.equal(await restore({...menu,'x-ticket-host-token':'bob'}),'')
-  assert.equal((await send(a,'desk/context',embedded,undefined,menu)).status,200)
-  assert.equal((await send(a,'desk/context',embedded,undefined,{...menu,'x-ticket-host-token':'bob'})).status,401)
-  await send(f.clientURL,'logout','alice','')
-  assert.equal(await restore(menu),'')
-  assert.equal((await send(a,'desk/context',embedded,undefined,menu)).status,401)
+  assert.equal(decodeJwt(key).kind,'device')
+  assert.equal(decodeJwt(key).aud,'tickets-admin')
+  assert.equal((await send(a,'desk/context',key,undefined,{cookie:'ticket_desk='+'a'.repeat(64)})).status,401)
+  assert.equal((await send(f.clientURL,'logout','alice','')).status,200)
+  const renewed=await restore(standalone)
+  assert.notEqual(renewed,key)
+  assert.equal(decodeJwt(renewed).exp,decodeJwt(key).exp)
+  assert.equal((await send(a,'desk/context',renewed,undefined,standalone)).status,200)
+  assert.equal(f.verifications(),1)
   const out=await send(a,'logout',key,'',standalone)
   assert.match(out.headers.get('set-cookie')!,/Max-Age=0/)
   assert.equal(await restore(standalone),'')
   assert.equal((await send(a,'desk/context',key,undefined,standalone)).status,401)
+  assert.equal((await send(a,'desk/context',renewed,undefined,standalone)).status,401)
 })
 
-test('one device works in both desk entry points, never without the original verified Sub2API user',async t=>{
+test('both admin entry points ignore missing, changed and invalid host credentials without calling the host',async t=>{
   const f=await fixture(true)
   t.after(f.close)
   const a=f.adminURL
-  const same={'sec-fetch-site':'same-origin','x-ticket-host-token':'alice'}
+  const same={'sec-fetch-site':'same-origin'}
   const frame={...same,'x-ticket-embedded':'1'}
   const restore=async (headers:Record<string,string>)=>(await (await send(a,'restore','','',headers)).json()).key
   for (const [from,to] of [[same,frame],[frame,same]]) {
@@ -155,21 +154,48 @@ test('one device works in both desk entry points, never without the original ver
     const cookie=login.headers.get('set-cookie')!.split(';')[0]
     assert.match(cookie,/^ticket_desk=/)
     const {key}=await login.json()
-    assert.equal(await restore({...to,cookie}),key)
-    assert.equal(await restore({...to,cookie:cookie.replace('ticket_desk','ticket_menu')}),key)
+    assert.equal(decodeJwt(await restore({...to,cookie})).sub,'0')
+    assert.equal(await restore({...to,cookie:cookie.replace('ticket_desk','ticket_menu')}),'')
     const renewed={...to,cookie,'x-ticket-host-token':'alice-renewed'}
     const proof=await restore(renewed)
     assert.ok(proof && proof!==key)
     assert.equal((await send(a,'desk/context',proof,undefined,renewed)).status,200)
     for (const host of ['','bob','expired','disabled']) {
       const other={...to,cookie,'x-ticket-host-token':host}
-      assert.equal(await restore(other),'')
-      assert.equal((await send(a,'desk/context',key,undefined,other)).status,401)
+      assert.equal(decodeJwt(await restore(other)).aud,'tickets-admin')
+      assert.equal((await send(a,'desk/context',key,undefined,other)).status,200)
+      assert.equal((await send(a,'desk/context',host,undefined,other)).status,401)
     }
     assert.equal((await send(a,'restore','','',{...renewed,origin:'null'})).status,403)
     assert.equal((await send(a,'logout',proof,'',renewed)).status,200)
     assert.equal(await restore({...from,cookie}),'')
   }
+  assert.equal(f.verifications(),0)
+})
+
+test('admin session rejects tampering, wrong JWT context, expired or revoked grants and permission changes',async t=>{
+  const store=await testStore();t.after(()=>store.db.close())
+  const db=store.db,password='test-admin-password',auth=new AdminAuth(password,'qa_owner','admin')
+  const key=await auth.login(password,'local','qa_owner',db)
+  const claims=decodeJwt(key)
+  assert.equal(claims.kind,'session')
+  assert.equal(claims.iss,'tickets')
+  const secret=scryptSync(password,JSON.stringify(['tickets-admin-jwt-v1','qa_owner',auth.path]),32)
+  for(const changes of [{iss:'docs'},{aud:'docs-admin'},{sub:'1'},{rev:3},{kind:'reader'},{exp:1},{exp:undefined}]){
+    const invalid=await new SignJWT({...claims,...changes}).setProtectedHeader({alg:'HS256',typ:'JWT'}).sign(secret)
+    await assert.rejects(()=>auth.verify(invalid,db),/auth/)
+  }
+  await assert.rejects(()=>auth.verify(key.slice(0,-8)+'abcdefgh',db),/auth/)
+  assert.equal((await auth.verify(key,db)).id,0)
+  await auth.logout(key)
+  await assert.rejects(()=>auth.verify(key,db),/auth/)
+  await db.prepare("INSERT INTO staff(login,name,level,enabled,hash) VALUES('staff_1','Staff','manager',1,?)").run(await passwordHash(password))
+  const staff=()=>auth.login(password,'local','staff_1',db)
+  const session=await staff(),saved=await auth.remember(await staff(),db)
+  await db.exec("UPDATE staff SET level='agent',revision=revision+1 WHERE login='staff_1'")
+  await assert.rejects(()=>auth.verify(session,db),/auth/)
+  await assert.rejects(()=>auth.restore(saved.cookie,db),/auth/)
+  await assert.rejects(()=>auth.verify(saved.key,db,saved.cookie),/auth/)
 })
 
 test('device recovery survives service restarts but not expiry, staff edits, retired roles or password rotation',async t=>{
@@ -178,14 +204,16 @@ test('device recovery survives service restarts but not expiry, staff edits, ret
   const db=store.db, password='test-admin-password'
   const auth=new AdminAuth(password,'qa_owner','admin')
   const restored=new AdminAuth(password,'qa_owner','admin')
-  const save=async()=>auth.remember(await auth.login(password,'local','qa_owner',db),db,0,'')
+  const save=async()=>auth.remember(await auth.login(password,'local','qa_owner',db),db)
   const first=await save()
-  assert.equal(await restored.restore(first.cookie,db,0,''),first.key)
-  await assert.rejects(()=>new AdminAuth(password+'1','qa_owner','admin').restore(first.cookie,db,0,''),/auth/)
+  const proof=await restored.restore(first.cookie,db)
+  assert.equal((await restored.verify(proof,db,first.cookie)).id,0)
+  assert.equal(decodeJwt(proof).exp,decodeJwt(first.key).exp)
+  await assert.rejects(()=>new AdminAuth(password+'1','qa_owner','admin').restore(first.cookie,db),/auth/)
   await db.exec('UPDATE desk_devices SET expires=0')
   await assert.rejects(()=>restored.verify(first.key,db,first.cookie),/auth/)
   const second=await save()
-  await assert.rejects(()=>new AdminAuth(password,'qa_owner','other').restore(second.cookie,db,0,''),/auth/)
+  await assert.rejects(()=>new AdminAuth(password,'qa_owner','other').restore(second.cookie,db),/auth/)
   await db.exec("INSERT INTO staff(login,name,level,enabled,hash) VALUES('former','Test','viewer',1,'')")
   const former=(await store.ops.context(support)).members.find(m=>m.login==='former')!
   assert.equal(former.enabled,0)
@@ -320,6 +348,71 @@ test('logout blocks the old customer credential even when Sub2API still accepts 
   assert.equal((await send(c,'session','bob')).status,200)
 })
 
+test('global shutdown blocks all customer routes; pausing creation keeps existing conversations usable',async t=>{
+  const f=await fixture(true); t.after(f.close)
+  const a=f.adminURL,c=f.clientURL,origin=new URL(a).origin,key=await login(a,f.password)
+  const edit=(data:object,token=key,from=origin)=>send(a,'desk/rules',token,JSON.stringify(data),{origin:from})
+  const state=async()=>(await send(a,'desk/rules?kind=quota',key)).json()
+  const config=(revision:number,enabled:boolean,allowCreate:boolean)=>({kind:'defaults',limits:defaultLimits,revision,service:{enabled,allowCreate}})
+  const create=(who='alice')=>send(c,'tickets',who,form('test',true))
+  assert.deepEqual((await state()).service,{enabled:true,allowCreate:true})
+  const actor={login:'agent1',level:'agent',enabled:1,name:'客服',password:'temporary-test-password'}
+  assert.equal((await send(a,'desk/member',key,JSON.stringify(actor))).status,200)
+  const agent=await login(a,actor.password,actor.login)
+  assert.equal((await send(a,'desk/rules',agent)).status,403)
+  assert.equal((await edit(config(1,false,false),agent)).status,403)
+  assert.equal((await edit(config(1,false,false),key,'https://other.invalid')).status,403)
+  assert.equal((await edit({...config(1,false,false),service:{enabled:0,allowCreate:true}})).status,400)
+  const ticket=await (await create()).json(),p='tickets/'+ticket.id
+  const rule={kind:'quota',target:'1',expires:null,reason:'test',limits:defaultLimits,restrictions:[]}
+  assert.equal((await edit(rule)).status,200)
+  const etag=(await send(c,'tickets','alice')).headers.get('etag')!
+  assert.equal((await edit(config(1,true,false))).status,200)
+  const list=await send(c,'tickets','alice',undefined,{'if-none-match':etag})
+  assert.equal(list.status,200)
+  assert.equal((await list.json()).allowance.allowCreate,false)
+  assert.equal((await send(c,'tickets','alice','invalid form')).status,423)
+  for(const user of ['alice','bob']){
+    const denied=await create(user)
+    assert.equal(denied.status,423)
+    assert.deepEqual(await denied.json(),{error:'newTicketsDisabled'})
+  }
+  assert.equal((await send(c,p,'alice')).status,200)
+  assert.equal((await send(c,p+'/reply','alice',form())).status,200)
+  assert.equal((await send(c,p+'/close','alice','')).status,200)
+  assert.equal((await send(c,p+'/reopen','alice','')).status,200)
+  assert.equal((await edit(config(1,false,false))).status,409)
+  assert.equal((await edit(config(2,false,false))).status,200)
+  assert.deepEqual((await state()).service,{enabled:false,allowCreate:false})
+  for(const path of ['session','tickets',p,`${p}/files/${ticket.messages[0].files[0].id}`,'notices']){
+    const disabled=await send(c,path,'alice',undefined,{'if-none-match':etag})
+    assert.equal(disabled.status,423,path)
+    assert.deepEqual(await disabled.json(),{error:'serviceDisabled'})
+  }
+  for(const path of ['tickets',p+'/reply',p+'/preferences',p+'/close',p+'/reopen']){
+    assert.equal((await send(c,path,'alice',form())).status,423,path)
+  }
+  assert.equal((await send(c,'session','invalid')).status,401)
+  assert.equal((await send(c,'logout','bob','')).status,200)
+  assert.equal((await send(a,p+'/reply',agent,form())).status,200)
+  assert.equal((await send(a,p,key)).status,200)
+  assert.equal((await fetch(c+'/healthz')).status,200)
+  assert.equal((await edit({kind:'defaults',limits:defaultLimits,revision:3})).status,200)
+  assert.deepEqual((await state()).service,{enabled:false,allowCreate:false})
+  assert.equal((await edit(config(4,true,true))).status,200)
+  assert.equal((await send(c,p,'alice')).status,200)
+  const quota=(await state()).items[0]
+  assert.equal((await edit({...quota,restrictions:['reply']})).status,400)
+  assert.equal((await edit({...quota,restrictions:['create']})).status,200)
+  assert.equal((await create()).status,403)
+  assert.equal((await send(c,p+'/reply','alice',form())).status,200)
+  assert.equal((await create('bob')).status,401)
+  assert.equal((await edit({...((await state()).items[0]),restrictions:[]})).status,200)
+  assert.equal((await create()).status,201)
+  const log=await (await send(a,'desk/audit',key)).json()
+  assert.ok(log.items.some((item:{detail:string})=>item.detail.includes('工单服务：停用')))
+})
+
 test('global and individual limits, IP and user restrictions compose without leaking internal reasons',async t=>{
   const f=await fixture(true)
   t.after(f.close)
@@ -406,18 +499,27 @@ test('notification streams are isolated; one overdue event per wait, SMTP retrie
   await assert.rejects(()=>n.save(support,{smtp:{...smtp,host:'other.example.org',password:''}}),/smtpInvalid/)
   const client={id:1,role:'client',email:'a@example.test',name:'a'} as const
   const now=Date.now()-7200000
-  await n.save(support,{enabled:true,recipients:['agent@example.test'],events:['created','answered','overdue']})
+  await assert.rejects(()=>n.save(support,{enabled:true,recipients:['agent@example.test'],events:['answered','closed']}),/invalid/)
+  await n.save(support,{enabled:true,recipients:['agent@example.test'],events:['created','overdue']})
   const id=await s.create(client,{title:'customer secret',text:'private body',category:'api',priority:'high',files:[]},now)
   await n.sweep(now+3600000); await n.sweep(now+3600100)
   assert.equal((await n.feed(support,'0')).items.length,2)
   await s.change(support,id,'reply',{text:'staff text',files:[]},now+3700000)
   assert.equal((await n.feed(client,'0')).items.length,1)
   assert.equal((await n.feed({...client,id:2},'0')).items.length,0)
-  assert.equal((await n.state(support)).pending,3)
+  assert.equal((await n.state(support)).pending,2)
   await n.deliver(async()=>{throw new Error('SMTP password')},now)
   const sent:string[]=[]
   for(let i=0;i<4;i++) await n.deliver(async x=>{sent.push(x.to);assert.ok(!JSON.stringify(x).includes('private body'))},Date.now())
-  assert.deepEqual(sent.sort(),['a@example.test','agent@example.test','agent@example.test'])
+  assert.deepEqual(sent,['agent@example.test','agent@example.test'])
+  await s.change(support,id,'close')
+  assert.deepEqual((await n.feed(client,'0')).items.map(item=>item.event),['closed','answered'])
+  const legacy=await s.db.prepare(`INSERT INTO mail_jobs(event,ticket,recipient,created,retry,status)
+    VALUES('answered',?,?,?,?,'failed'),('closed',?,?,?,?,'pending') RETURNING id`).all(id,client.email,now,now,id,client.email,now,now)
+  await assert.rejects(()=>n.save(support,{retry:legacy[0].id}),/invalid/)
+  await n.initialize()
+  assert.equal((await n.state(support)).items.filter(item=>item.status==='cancelled').length,2)
+  assert.equal(await n.deliver(async()=>assert.fail('legacy customer email sent')),false)
   assert.equal((await n.state(support)).pending,0)
   assert.ok(!JSON.stringify(await n.state(support)).includes('SMTP password'))
   await assert.rejects(()=>n.state(client),/forbidden/)

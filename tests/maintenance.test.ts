@@ -9,6 +9,39 @@ import { importSQLite } from '../server/migrate.ts'
 import { customerSession, support } from '../server/auth.ts'
 import { isolated,testStore } from './database.ts'
 
+test('upgrading existing quotas preserves values and revision; service switches survive restarts',async t=>{
+  const db=await isolated()
+  t.after(()=>db.close())
+  const limits={active:7,daily:55,interval:30,replies:10}
+  await db.exec('CREATE TABLE quota_defaults (id BIGINT PRIMARY KEY, value TEXT NOT NULL, revision BIGINT NOT NULL)')
+  await db.prepare('INSERT INTO quota_defaults VALUES(1,?,12)').run(JSON.stringify(limits))
+  const open=()=>Store.open(db,'qa_owner','a'.repeat(64))
+  const first=await open()
+  const initial=await first.governance.list(support,new URLSearchParams())
+  assert.deepEqual(initial.defaults,limits)
+  assert.equal(initial.revision,12)
+  assert.deepEqual(initial.service,{enabled:true,allowCreate:true})
+  const client={id:1,name:'User',role:'client',email:''} as const
+  const ticket={category:'api',priority:'normal',title:'test',text:'hello',files:[]} as const
+  const create=()=>first.create(client,{...ticket,files:[]})
+  const id=await create()
+  const service={enabled:false,allowCreate:false}
+  await first.configure(support,'rules',{kind:'defaults',limits,revision:12,service},null)
+  const restarted=await open()
+  const current=await restarted.governance.list(support,new URLSearchParams())
+  assert.deepEqual(current.defaults,limits)
+  assert.equal(current.revision,13)
+  assert.deepEqual(current.service,service)
+  await assert.rejects(create,/serviceDisabled/)
+  await assert.rejects(()=>first.preference(client,id,{pinned:true}),/serviceDisabled/)
+  await assert.rejects(()=>first.change(client,id,'close'),/serviceDisabled/)
+  await assert.rejects(()=>restarted.list(client),/serviceDisabled/)
+  assert.equal((await restarted.detail(support,id)).status,'open')
+  await restarted.configure(support,'rules',{kind:'defaults',limits,revision:13,service:{...service,enabled:true}},null)
+  await assert.rejects(create,/newTicketsDisabled/)
+  assert.equal((await first.list(client)).total,1)
+})
+
 test('session revocation survives a reopen, scoped by account and session and stores no bearer token',async t=>{
   const first=await testStore()
   t.after(()=>first.db.close())

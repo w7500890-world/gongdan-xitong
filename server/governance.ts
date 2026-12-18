@@ -29,14 +29,19 @@ export class Governance {
   constructor(ops: Operations) {
     this.ops=ops
     this.db=ops.db
-
   }
   async initialize(){
-    await this.db.prepare('INSERT INTO quota_defaults VALUES(1,?,1) ON CONFLICT DO NOTHING').run(JSON.stringify(defaultLimits))
+    await this.db.prepare('INSERT INTO quota_defaults(id,value,revision) VALUES(1,?,1) ON CONFLICT DO NOTHING').run(JSON.stringify(defaultLimits))
   }
   private async defaults() {
     const row=(await this.db.prepare('SELECT * FROM quota_defaults WHERE id=1').get())!
-    return { defaults:JSON.parse(String(row.value)) as Limits, revision:Number(row.revision) }
+    return { defaults:JSON.parse(String(row.value)) as Limits, revision:Number(row.revision),
+      service:{enabled:row.service_enabled===1,allowCreate:row.allow_create===1} }
+  }
+  async requireService(creating=false) {
+    const row=await this.db.prepare('SELECT service_enabled,allow_create FROM quota_defaults WHERE id=1').get()
+    if (row?.service_enabled!==1) throw new HttpError(423,'serviceDisabled')
+    if (creating && row.allow_create!==1) throw new HttpError(423,'newTicketsDisabled')
   }
   async list(actor:Actor, query:URLSearchParams, now=Date.now()): Promise<Rules> {
     permit(actor,true)
@@ -53,15 +58,22 @@ export class Governance {
     permit(actor,true)
     const {kind,id,revision,expires}=data
     if (kind==='defaults') {
-      if (revision!==(await this.defaults()).revision) throw new HttpError(409,'conflict')
+      const current=await this.defaults()
+      if (revision!==current.revision) throw new HttpError(409,'conflict')
+      const service=data.service===undefined ? current.service : data.service
+      check(service && typeof service==='object' && 'enabled' in service && typeof service.enabled==='boolean' &&
+        'allowCreate' in service && typeof service.allowCreate==='boolean')
+      const {enabled,allowCreate}=service
       const value=limits(data.limits)
-      await this.db.prepare('UPDATE quota_defaults SET value=?,revision=revision+1 WHERE id=1').run(value)
-      return this.ops.audit(actor,'修改全局额度','工单额度',value)
+      const saved=await this.db.prepare(`UPDATE quota_defaults SET value=?,service_enabled=?,allow_create=?,revision=revision+1
+        WHERE id=1 AND revision=?`).run(value,Number(enabled),Number(allowCreate),revision)
+      if (!saved.changes) throw new HttpError(409,'conflict')
+      return this.ops.audit(actor,'修改全局额度','工单额度',`工单服务：${enabled?'启用':'停用'} · 新建工单：${allowCreate?'允许':'禁止'} · ${value}`)
     }
     check(kind==='user'||kind==='ip'||kind==='quota')
     const target=targetFor(kind,data.target)
     const subject=kind==='ip' ? 'IP '+target : '用户 #'+target
-    const old=await this.db.prepare('SELECT id,revision FROM access_rules WHERE kind=? AND target=?').get(kind,target)
+    const old=await this.db.prepare('SELECT id,revision,restrictions FROM access_rules WHERE kind=? AND target=?').get(kind,target)
     if (id!==undefined) {
       if (!old || old.id!==id || old.revision!==revision) throw new HttpError(409,'conflict')
       if (data.remove===true) {
@@ -72,17 +84,19 @@ export class Governance {
     check(!data.remove && (expires===null || (typeof expires==='number' && Number.isSafeInteger(expires) && expires>now && expires<8640000000000000)))
     const reason=text(data.reason,200)
     if (sensitive(reason)) throw new HttpError(400,'sensitive')
-    const selected=kind==='quota'?[]:data.restrictions
-    check(Array.isArray(selected) && (kind==='quota'||selected.length>0) && selected.length<=Object.keys(actions).length &&
-      selected.every(k=>typeof k==='string' && Object.hasOwn(actions,k)))
+    const selected=kind==='quota' && data.restrictions===undefined ? JSON.parse(String(old?.restrictions || '[]')) : data.restrictions
+    check(Array.isArray(selected) && (kind==='quota' || selected.length>0) && selected.length<=Object.keys(actions).length &&
+      selected.every(k=>typeof k==='string' && Object.hasOwn(actions,k)) &&
+      (kind!=='quota' || selected.every(k=>k==='create')))
     const restrictions=JSON.stringify([...new Set(selected)])
     const value=kind==='quota'?limits(data.limits):null
     await this.db.prepare(`INSERT INTO access_rules(kind,target,reason,expires,updated,operator,restrictions,limits) VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(kind,target) DO UPDATE SET reason=excluded.reason,expires=excluded.expires,revision=access_rules.revision+1,
       updated=excluded.updated,operator=excluded.operator,restrictions=excluded.restrictions,limits=excluded.limits`)
       .run(kind,target,reason,expires,now,actor.name,restrictions,value)
+    const detail=value ? `${selected.length?'禁止新建':'允许新建'} · ${value}` : selected.map(k=>actions[k as Restriction]).join('、')
     await this.ops.audit(actor,(old?'修改':'新增')+(kind==='quota'?'专属额度':'黑名单'),subject,
-      `${value || selected.map(k=>actions[k as Restriction]).join('、')} · ${expires?new Date(expires).toISOString():'永久'} · ${reason}`)
+      `${detail} · ${expires?new Date(expires).toISOString():'永久'} · ${reason}`)
   }
   async effective(userId:number,ip:string,now:number) {
     const rows=await this.db.prepare(`SELECT restrictions,limits,expires FROM access_rules WHERE (expires IS NULL OR expires>?) AND
@@ -94,7 +108,8 @@ export class Governance {
       for (const action of JSON.parse(String(row.restrictions))) restricted.add(action)
       if (row.expires) nextDeadline=Math.min(nextDeadline,Number(row.expires))
     }
-    return { restricted,limits:custom || (await this.defaults()).defaults,nextDeadline }
+    const {defaults,service}=await this.defaults()
+    return { restricted,limits:custom || defaults,nextDeadline,service }
   }
   async usage(id:number,interval:number,now:number) {
     const midnight=Math.floor((now+offset)/day)*day-offset
@@ -103,15 +118,18 @@ export class Governance {
     return { today,resetAt:midnight+day,canCreateAt:last && last+interval*1000>now ? last+interval*1000 : 0 }
   }
   async snapshot(id:number,ip:string,now=Date.now()) {
-    const { restricted,limits,nextDeadline }=await this.effective(id,ip,now)
+    const { restricted,limits,nextDeadline,service }=await this.effective(id,ip,now)
+    if (!service.enabled) throw new HttpError(423,'serviceDisabled')
     const usage=await this.usage(id,limits.interval,now)
-    return { allowance:{...usage,activeLimit:limits.active,dailyLimit:limits.daily,restrictions:[...restricted]},
+    return { allowance:{...usage,allowCreate:service.allowCreate,activeLimit:limits.active,dailyLimit:limits.daily,restrictions:[...restricted]},
       nextDeadline:Math.min(nextDeadline,usage.resetAt,usage.canCreateAt||Infinity) }
   }
   // Must run under the same advisory lock as the mutation.
   async enforce(actor:Actor,userId:number,ip:string,now:number,action:Restriction,closed=false,upload=false) {
     if (actor.role==='admin' && !closed) return
-    const { restricted,limits }=await this.effective(userId,ip,now)
+    const { restricted,limits,service }=await this.effective(userId,ip,now)
+    if (actor.role==='client' && !service.enabled) throw new HttpError(423,'serviceDisabled')
+    if (action==='create' && !service.allowCreate) throw new HttpError(423,'newTicketsDisabled')
     if (actor.role==='client' && (restricted.has(action) || (upload && restricted.has('upload')) || (closed && restricted.has('reopen')))) {
       throw new HttpError(403,'restricted')
     }

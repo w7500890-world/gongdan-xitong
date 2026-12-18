@@ -17,6 +17,7 @@ const allowance=computed(()=>list.value.allowance)
 const reason=computed(()=>{
   const a=allowance.value
   if (!a) return ''
+  if (!a.allowCreate) return 'newTicketsDisabled'
   if (a.restrictions.includes('create')) return 'restricted'
   if (a.activeLimit && list.value.active>=a.activeLimit) return 'limit'
   if (a.dailyLimit && a.today>=a.dailyLimit) return 'daily'
@@ -213,8 +214,7 @@ watch([authorized, verifying], ([active, pending]) => {
 
 function poll() {
   if (!authorized.value || document.hidden || loading.value) return
-  if (creating.value) void api('session').catch(() => {})
-  else void refresh(false, true)
+  void refresh(false, true)
 }
 function resize() {
   if (!phone.matches && authorized.value && !creating.value) void refresh(true, true)

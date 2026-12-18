@@ -66,7 +66,6 @@ async function mail(payload?:object) {
           <ElButton v-if="data.smtp" link type="primary" @click="tab='smtp'">配置 SMTP</ElButton></div>
         <ElFormItem label="客服收件人"><ElInput v-model="recipients" placeholder="最多 10 个邮箱，以逗号分隔" maxlength="2540" /></ElFormItem>
         <ElFormItem label="通知客服"><ElCheckboxGroup v-model="data.events"><ElCheckbox v-for="k in (['created','followup','reopened','overdue'] as const)" :key="k" :value="k">{{ events[k] }}</ElCheckbox></ElCheckboxGroup></ElFormItem>
-        <ElFormItem label="通知工单提交人"><ElCheckboxGroup v-model="data.events"><ElCheckbox value="answered">客服回复</ElCheckbox><ElCheckbox value="closed">客服关闭</ElCheckbox></ElCheckboxGroup></ElFormItem>
         <ElButton :icon="Check" type="primary" @click="mail()">保存邮件设置</ElButton>
         <ElFormItem label="测试收件人" class="test-mail"><ElInput v-model.trim="test" placeholder="测试邮箱" maxlength="254"><template #append><ElButton :icon="Message" :disabled="!data.configured || !test" @click="mail({test:true,to:test})">发送测试</ElButton></template></ElInput></ElFormItem>
       </ElForm>

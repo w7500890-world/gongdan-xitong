@@ -6,6 +6,7 @@ import { events, type EventKey, type MailSettings } from '../shared/governance.t
 import type { Actor } from '../shared/tickets.ts'
 
 const customer = (event:EventKey) => event==='answered' || event==='closed'
+const mailEvents:readonly EventKey[] = ['created','followup','reopened','overdue']
 type Delivery = { to:string; subject:string; text:string }
 type Sender = (item:Delivery)=>Promise<unknown>
 
@@ -18,18 +19,25 @@ export class Notifications {
     this.ops=ops
     this.smtp=new Smtp(this.db,key)
   }
+  async initialize() {
+    // Preserve delivery history, but never send legacy submitter jobs on upgrade.
+    await this.db.exec(`UPDATE mail_jobs SET status='cancelled' WHERE event IN ('answered','closed') AND status IN ('pending','failed')`)
+  }
   private async settings():Promise<MailSettings> {
     const row=await this.db.prepare('SELECT value FROM notify_config WHERE id=1').get()
-    return row ? JSON.parse(String(row.value)) : { enabled:false,recipients:[],events:[] }
+    const value=row ? JSON.parse(String(row.value)) as MailSettings : { enabled:false,recipients:[],events:[] }
+    const selected=value.events.filter(event=>mailEvents.includes(event))
+    return {...value,enabled:value.enabled && selected.length>0,events:selected}
   }
   private async enqueue(event:EventKey|'test',ticket:string,to:string,now:number) {
     if (email(to)) await this.db.prepare('INSERT INTO mail_jobs(event,ticket,recipient,created,retry) VALUES(?,?,?,?,?)').run(event,ticket,to,now,now)
   }
-  async publish(event:EventKey,ticket:string,userId:number,address:string,now:number) {
+  async publish(event:EventKey,ticket:string,userId:number,now:number) {
     await this.db.prepare('INSERT INTO notices(ticket,event,audience,created) VALUES(?,?,?,?)').run(ticket,event,customer(event)?userId:0,now)
+    if (customer(event)) return
     const cfg=await this.settings()
     if (!cfg.enabled || !cfg.events.includes(event)) return
-    for (const recipient of customer(event)?[address]:cfg.recipients) await this.enqueue(event,ticket,recipient,now)
+    for (const recipient of cfg.recipients) await this.enqueue(event,ticket,recipient,now)
   }
   async feed(actor:Actor,after:string|null) {
     const audience=actor.role==='admin'?0:actor.id
@@ -63,17 +71,18 @@ export class Notifications {
     }
     if (data.retry!==undefined) {
       check(typeof data.retry==='number' && (await this.settings()).enabled && ready)
-      const res=await this.db.prepare("UPDATE mail_jobs SET status='pending',attempts=0,retry=?,error='' WHERE id=? AND status='failed'").run(Date.now(),data.retry)
+      const res=await this.db.prepare(`UPDATE mail_jobs SET status='pending',attempts=0,retry=?,error=''
+        WHERE id=? AND status='failed' AND event NOT IN ('answered','closed')`).run(Date.now(),data.retry)
       check(res.changes)
       return this.ops.audit(actor,'重试邮件',String(data.retry))
     }
     check(typeof enabled==='boolean' && Array.isArray(recipients) && recipients.length<=10 && recipients.every(email))
-    check(Array.isArray(selected) && selected.length<=6 && selected.every(k=>typeof k==='string' && Object.hasOwn(events,k)))
-    if (enabled && (!ready || !selected.length || (selected.some(k=>!customer(k)) && !recipients.length))) throw new HttpError(400,'mailConfig')
+    check(Array.isArray(selected) && selected.length<=mailEvents.length && selected.every(k=>mailEvents.includes(k)))
+    if (enabled && (!ready || !selected.length || !recipients.length)) throw new HttpError(400,'mailConfig')
     const cfg={enabled,recipients:[...new Set(recipients)],events:[...new Set(selected)]}
     await this.db.prepare('INSERT INTO notify_config VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(JSON.stringify(cfg))
     await this.db.prepare(`UPDATE mail_jobs SET status='cancelled' WHERE status IN ('pending','failed') AND event!='test' AND
-      (?=0 OR event NOT IN (SELECT jsonb_array_elements_text(?::jsonb)) OR (event NOT IN ('answered','closed') AND recipient NOT IN (SELECT jsonb_array_elements_text(?::jsonb))))`)
+      (?=0 OR event NOT IN (SELECT jsonb_array_elements_text(?::jsonb)) OR recipient NOT IN (SELECT jsonb_array_elements_text(?::jsonb)))`)
       .run(Number(enabled),JSON.stringify(selected),JSON.stringify(recipients))
     await this.ops.audit(actor,'修改邮件提醒','通知设置',`${enabled?'启用':'停用'} · ${selected.join(',')} · ${cfg.recipients.length} 个客服收件人`)
   }
@@ -83,7 +92,7 @@ export class Notifications {
         LEFT JOIN overdue_sent s ON s.ticket=q.ticket WHERE q.deadline<=? AND s.since IS DISTINCT FROM o.waitingSince ORDER BY q.deadline LIMIT 100`).all(now)
       for (const row of rows) {
         await this.db.prepare('INSERT INTO overdue_sent VALUES(?,?) ON CONFLICT(ticket) DO UPDATE SET since=excluded.since').run(row.ticket,row.waitingSince)
-        await this.publish('overdue',String(row.ticket),0,'',now)
+        await this.publish('overdue',String(row.ticket),0,now)
       }
       await this.db.prepare('DELETE FROM notices WHERE id IN (SELECT id FROM notices ORDER BY id LIMIT 500) AND created<?').run(now-7*86400000)
       await this.db.prepare("DELETE FROM mail_jobs WHERE id IN (SELECT id FROM mail_jobs ORDER BY id LIMIT 500) AND status!='pending' AND created<?").run(now-30*86400000)
@@ -93,6 +102,10 @@ export class Notifications {
     const row=await this.db.prepare(`UPDATE mail_jobs SET attempts=attempts+1,retry=? WHERE id=(SELECT id FROM mail_jobs
       WHERE status='pending' AND retry<=? ORDER BY retry,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`).get(now+120000,now)
     if (!row) return false
+    if (customer(String(row.event) as EventKey)) {
+      await this.db.prepare("UPDATE mail_jobs SET status='cancelled',error='' WHERE id=?").run(row.id)
+      return true
+    }
     const title=row.event==='test'?'测试邮件':events[row.event as EventKey]
     try {
       await send({to:String(row.recipient),subject:`工单系统 · ${title}`,text:row.ticket?`${title}：${row.ticket}。请登录系统查看详情。`:'工单系统邮件通道测试。'})

@@ -37,6 +37,7 @@ export class Store {
       }
       await store.ops.initialize(login)
       await store.governance.initialize()
+      await store.notifications.initialize()
     })
     return store
   }
@@ -50,12 +51,13 @@ export class Store {
 
   list(actor: Actor, query = new URLSearchParams(), ip=''): Promise<TicketPage> {
     if (actor.role === 'admin') return this.transaction(async () => await deskList(this.db, actor, await this.ops.policy(), query), false)
-    return this.transaction(async () => ({ ...await customerList(this.db,actor,query), ...await this.governance.snapshot(actor.id,ip), responseMinutes:(await this.ops.policy()).minutes }),false)
+    return this.transaction(async () => ({ ...await this.governance.snapshot(actor.id,ip), ...await customerList(this.db,actor,query), responseMinutes:(await this.ops.policy()).minutes }),false)
   }
 
   async preference(actor: Actor, id: string, data: Record<string, unknown>) {
     if (actor.role !== 'client') throw new HttpError(403,'forbidden')
     await this.transaction(async () => {
+      await this.governance.requireService()
       await this.get(actor,id)
       const { seen, pinned } = data
       if (typeof pinned === 'boolean') {
@@ -126,7 +128,7 @@ export class Store {
       await this.append(actor, id, 'reply', now, input)
       await this.ops.created(actor, id, input.category, input.priority, now)
       if (ip) await this.db.prepare('INSERT INTO ticket_origin VALUES(?,?)').run(id,ip)
-      await this.notifications.publish('created',id,actor.id,actor.email,now)
+      await this.notifications.publish('created',id,actor.id,now)
       return id
     })
   }
@@ -158,7 +160,7 @@ export class Store {
       await this.ops.audit(actor, { close: '关闭工单', reply: '回复工单', process: '转处理中', reopen: '重开工单' }[action], id, '', now)
       const event=actor.role==='admin' ? (action==='reply'?'answered':action==='close'?'closed':null)
         : closed?'reopened':action==='reply'?'followup':null
-      if (event) await this.notifications.publish(event,id,t.userId,t.email,now)
+      if (event) await this.notifications.publish(event,id,t.userId,now)
   }
 
   async configure(actor: Actor, op: string, data: Record<string, unknown>, hash: string | null) {
