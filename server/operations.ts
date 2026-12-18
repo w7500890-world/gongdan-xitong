@@ -56,16 +56,21 @@ export class Operations {
       CREATE TABLE IF NOT EXISTS snippets (id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS policy (id INTEGER PRIMARY KEY, json TEXT NOT NULL) STRICT;
     `)
+    const diagnosticReply = '您好，请提供出错时间、模型名称和复现步骤，方便我们定位问题。请勿发送密钥或密码。'
     if (!db.prepare('SELECT 1 FROM policy').get()) {
       const initial: Policy = { minutes: { high: 60, normal: 240, low: 1440 }, routes: {} }
       db.prepare('INSERT INTO policy VALUES(1,?)').run(JSON.stringify(initial))
-      db.prepare('INSERT INTO snippets(title,body) VALUES(?,?)').run('补充排查信息','您好，请提供出错时间、模型名称与 Request ID，方便我们定位问题。请勿发送密钥或密码。')
+      db.prepare('INSERT INTO snippets(title,body) VALUES(?,?)').run('补充排查信息',diagnosticReply)
       db.prepare('INSERT INTO snippets(title,body) VALUES(?,?)').run('确认恢复','您好，相关问题已处理，请您重新尝试，如仍有异常请在本工单中继续反馈。')
       // Backfill existing installations without touching customer-visible messages.
       db.exec(`INSERT INTO ops(ticket,waitingSince,firstReply,firstDue)
         SELECT id, CASE WHEN status='open' THEN updatedAt END,
           (SELECT min(m.createdAt) FROM messages m WHERE m.ticket=t.id AND m.role='admin' AND action='reply'),
           createdAt + 60000 * CASE priority WHEN 'high' THEN 60 WHEN 'low' THEN 1440 ELSE 240 END FROM tickets t`)
+    } else {
+      // Migrate only the untouched built-in reply, not edited templates or sent messages.
+      db.prepare('UPDATE snippets SET body=? WHERE id=1 AND title=? AND body=?').run(diagnosticReply,'补充排查信息',
+        '您好，请提供出错时间、模型名称与 Request ID，方便我们定位问题。请勿发送密钥或密码。')
     }
   }
 

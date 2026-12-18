@@ -10,7 +10,7 @@ import { queueUpdate, updateAdmin, updateStatus } from './updates.ts'
 import { PAGE_SIZE } from '../shared/tickets.ts'
 import type { Store } from './store.ts'
 
-type Client = { role: 'client'; api: Pick<Sub2Api, 'verify' | 'usage'>; preview?: boolean }
+type Client = { role: 'client'; api: Pick<Sub2Api, 'verify'>; preview?: boolean }
 type Desk = { role: 'admin'; admin: AdminAuth; entry?: Entry; api?: Pick<Sub2Api, 'verify'> }
 type Auth = Client | Desk
 type App = { role:'app'; client:Client; desk:Desk & { entry:Entry }; proxy:string }
@@ -209,9 +209,6 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
       return json(res,{ ok: true })
     }
     throw new HttpError(404,'notFound')
-  }
-  if (get && path === '/api/usage' && auth.role === 'client') {
-    return json(res, await auth.api.usage(token, actor, req))
   }
   if (path === '/api/tickets') {
     if (get) {

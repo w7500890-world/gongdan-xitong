@@ -10,7 +10,6 @@ const password = randomUUID()
 const admin = makeServer(store, { role: 'admin', admin: new AdminAuth(password) })
 const client = makeServer(store, { role: 'client', api: {
   async verify() { return { id: 1, name: 'bench', email: '', role: 'client' } },
-  async usage() { return [] },
 } })
 async function start(server: typeof admin) {
   server.listen(0, '127.0.0.1')

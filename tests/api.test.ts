@@ -4,6 +4,7 @@ import { fixture } from './fixture.ts'
 import type { Conversation } from '../shared/tickets.ts'
 import type { Context, DeskDetail, DeskPage, Report } from '../shared/desk.ts'
 import { Store } from '../server/store.ts'
+import { Operations } from '../server/operations.ts'
 import { advanceUpdate, claimUpdate, queueUpdate, updateStatus } from '../server/updates.ts'
 import { Entry } from '../server/entry.ts'
 import { AdminAuth, support } from '../server/auth.ts'
@@ -258,7 +259,7 @@ test('session fails closed for invalid identities and unavailable upstream; ever
   const ticket = await (await send(c,'tickets','alice',form('attachment',true))).json()
   const p = `tickets/${ticket.id}`
   f.revoked.add('alice')
-  for (const url of ['tickets',p,`${p}/files/${ticket.messages[0].files[0].id}`,'notices','usage']) {
+  for (const url of ['tickets',p,`${p}/files/${ticket.messages[0].files[0].id}`,'notices']) {
     const n = f.verifications()
     assert.equal((await send(c,url,'alice')).status,401,url)
     assert.equal(f.verifications(),n+1)
@@ -397,8 +398,22 @@ test('Sub2API accounts are validated remotely; the user_id hint and upstream adm
   assert.equal((await (await send(host, 'tickets?user_id=1', 'bob')).json()).total, 0)
   assert.equal((await (await send(host, 'tickets?q=API', 'alice')).json()).total, 1)
   assert.equal((await send(f.adminURL, detail, 'alice')).status, 401)
-  const usage = await (await send(host, 'usage', 'alice')).json()
-  assert.deepEqual(usage, [{ model: 'test-model', requestId: 'req_example', time: Date.parse('2026-01-07T01:02:03Z') }])
+  assert.equal((await send(host,'usage','alice')).status,404)
+})
+
+test('diagnostic replies no longer ask for a request ID and custom templates survive upgrades', t => {
+  const store = new Store(':memory:')
+  t.after(() => store.db.close())
+  const read = () => String(store.db.prepare('SELECT body FROM snippets WHERE id=1').get()!.body)
+  const write = store.db.prepare('UPDATE snippets SET body=? WHERE id=1')
+  const fresh = read()
+  assert.doesNotMatch(fresh,/Request ID/i)
+  write.run('您好，请提供出错时间、模型名称与 Request ID，方便我们定位问题。请勿发送密钥或密码。')
+  new Operations(store.db)
+  assert.equal(read(),fresh)
+  write.run('客服自定义回复')
+  new Operations(store.db)
+  assert.equal(read(),'客服自定义回复')
 })
 
 test('two database connections share replies, status transitions and logout invalidation', async t => {

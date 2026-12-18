@@ -29,18 +29,13 @@ function seed(store: Store) {
   store.change(support, current, 'reply', {
     text: '您好，并发上限与当前使用的分组有关。\n麻烦提供一下调用的模型名称和请求日志，我们帮您核实具体原因。', files: [] }, ago(12))
   store.change(user, current, 'reply', { text: '使用的是 gpt-4.1，请求日志已附上，辛苦看一下。',
-    files: [{ name: 'request.log', bytes: Buffer.from(`${new Date(ago(20)).toISOString()} model=gpt-4.1 status=429 request_id=req_demo_8f7d42`) }] }, ago(3))
+    files: [{ name: 'request.log', bytes: Buffer.from(`${new Date(ago(20)).toISOString()} model=gpt-4.1 status=429`) }] }, ago(3))
 }
-
-const calls = ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o'].map((model, index) => ({
-  model, time: ago(20 + 5 * index), requestId: 'req_demo_' + ['8f7d42', 'a51bc1', '1db02a'][index],
-}))
 
 export function previewClient(store: Store,admin:AdminAuth) {
   if (!store.list(support).total) seed(store)
   return unifiedServer(store, {
     async verify() { return user },
-    async usage() { return calls },
   },admin,'',true)
 }
 

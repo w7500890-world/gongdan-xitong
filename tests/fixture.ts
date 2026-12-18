@@ -45,9 +45,6 @@ export async function fixture(unified=false) {
     const status = key === 'disabled' ? 'disabled' : 'active'
     if (req.url === '/api/v1/auth/me') {
       res.end(JSON.stringify({ code: 0, data: { id, status, role: 'admin', username: key, email: key + '@example.test' } }))
-    } else if (req.url === '/api/v1/usage?page=1&page_size=10') {
-      const row = { model: 'test-model', request_id: 'req_example', created_at: '2026-01-07T01:02:03Z', api_key: 'private' }
-      res.end(JSON.stringify({ code: 0, data: { items: [{ ...row, user_id: 1 }, { ...row, user_id: 2 }] } }))
     } else res.writeHead(404).end('{}')
   })
   const base = await listen(upstream)

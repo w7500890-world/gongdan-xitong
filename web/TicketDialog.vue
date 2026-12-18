@@ -103,7 +103,7 @@ async function submit() {
         <label>
           <span class="required">{{ t('问题详情与排查线索','Details') }}</span>
           <textarea v-model="text" required rows="4" maxlength="8000"
-            :placeholder="t('请描述异常现象、发生时间、模型名称和相关的 Request ID。请勿包含 API 密钥或密码。','Include symptoms, time, model and Request ID. Omit passwords and API keys.')" />
+            :placeholder="t('请描述遇到的问题、发生时间和复现步骤。请勿包含 API 密钥或密码。','Describe the issue, when it occurred and how to reproduce it. Omit passwords and API keys.')" />
         </label>
         <div v-if="!noUpload" class="field">
           {{ t('附件与抓包日志','Attachments and logs') }}

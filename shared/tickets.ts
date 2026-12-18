@@ -70,4 +70,3 @@ export interface TicketPage {
   unreadTotal?: number
   nextDeadline?: number | null
 }
-export interface Usage { model: string; requestId: string; time: number }

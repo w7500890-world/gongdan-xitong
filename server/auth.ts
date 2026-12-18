@@ -5,7 +5,7 @@ import type { IncomingMessage } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Level } from '../shared/desk.ts'
 import { HttpError } from './input.ts'
-import type { Actor, Usage } from '../shared/tickets.ts'
+import type { Actor } from '../shared/tickets.ts'
 
 export const support: Actor = { id: 0, name: '管理员', email: '', role: 'admin', level: 'manager' }
 const digest = (value: string) => createHash('sha256').update(value).digest()
@@ -162,7 +162,6 @@ export function customerSession(db: DatabaseSync, token: string, userId: number)
 }
 
 type Profile = { id: number; username?: string; email?: string; status?: string }
-interface Call { user_id?: number; model: string; request_id: string; created_at: string }
 
 export class Sub2Api {
   private base: string
@@ -210,12 +209,5 @@ export class Sub2Api {
       throw new HttpError(401, 'auth')
     }
     return { role: 'client', id: user.id, name: String(user.username || '').slice(0, 100), email: String(user.email || '').slice(0, 254) }
-  }
-
-  async usage(token: string, actor: Actor, req: IncomingMessage): Promise<Usage[]> {
-    const data = await this.get<{ items: Call[] }>('/usage?page=1&page_size=10', token, req)
-    if (!Array.isArray(data.items)) throw new HttpError(502, 'upstream')
-    return data.items.filter(c => (!c.user_id || c.user_id === actor.id) && c.request_id && c.model && Date.parse(c.created_at))
-      .slice(0, 10).map(c => ({ model: String(c.model).slice(0, 128), requestId: String(c.request_id).slice(0, 256), time: Date.parse(c.created_at) }))
   }
 }
