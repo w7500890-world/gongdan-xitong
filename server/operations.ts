@@ -75,8 +75,20 @@ export class Operations {
 
   async categoryMap(activeOnly = true): Promise<CategoryMap> {
     const rows = await this.categoryRows(!activeOnly)
-    return Object.fromEntries(rows.filter(row => !activeOnly || Number(row.enabled) === 1)
-      .map(row => [String(row.key), [String(row.zh), String(row.en)] as const]))
+    return Object.fromEntries(rows.map(row => [row.key, [row.zh, row.en] as const]))
+  }
+
+  async customerCategories(user: number) {
+    // Retired labels are only visible on the owner's historical tickets, never as new choices.
+    const rows = await this.db.prepare(`SELECT key,zh,en,enabled FROM ticket_categories c
+      WHERE enabled=1 OR EXISTS(SELECT 1 FROM tickets t WHERE t.userId=? AND t.category=c.key)
+      ORDER BY created_at,key`).all(user) as unknown as TicketCategory[]
+    const categories: CategoryMap = {}, retiredCategories: CategoryMap = {}
+    for (const row of rows) {
+      const group = row.enabled ? categories : retiredCategories
+      group[row.key] = [row.zh,row.en]
+    }
+    return { categories, retiredCategories }
   }
 
   async requireCategory(key: unknown, active = true) {
@@ -171,29 +183,34 @@ export class Operations {
     permit(actor, true)
     const key = text(data.key, 32).toLowerCase()
     check(/^[a-z][a-z0-9_-]{1,31}$/.test(key))
-    const existing = await this.db.prepare('SELECT key,enabled FROM ticket_categories WHERE key=?').get(key)
-    if (data.remove) {
-      check(existing)
-      const policy = await this.policy()
-      if (policy.routes[key] !== undefined) throw new HttpError(409, 'categoryInUse')
-      if (Number((await this.db.prepare('SELECT count(*) n FROM ticket_categories WHERE enabled=1').get())!.n) <= 1) {
-        throw new HttpError(409, 'lastCategory')
+    // Older admin pages send remove:true for deletion and enabled:1 for edits.
+    const action = data.action ?? (data.remove === true ? 'remove' : data.enabled === 1 ? 'edit' : 'create')
+    check(action === 'create' || action === 'edit' || action === 'remove' || action === 'restore')
+    const existing = await this.db.prepare('SELECT enabled FROM ticket_categories WHERE key=?').get(key)
+    if (action === 'create' && existing) throw new HttpError(409, 'duplicateCategory')
+    if (action !== 'create' && existing?.enabled !== (action === 'restore' ? 0 : 1)) throw new HttpError(409, 'conflict')
+    if (action === 'remove' || action === 'restore') {
+      if (action === 'remove') {
+        if (Object.hasOwn((await this.policy()).routes,key)) throw new HttpError(409, 'categoryInUse')
+        if (Number((await this.db.prepare('SELECT count(*) n FROM ticket_categories WHERE enabled=1').get())!.n) <= 1) {
+          throw new HttpError(409, 'lastCategory')
+        }
       }
-      await this.db.prepare('UPDATE ticket_categories SET enabled=0,updated_at=? WHERE key=?').run(Date.now(), key)
-      await this.audit(actor, '删除工单分类', key)
+      await this.db.prepare('UPDATE ticket_categories SET enabled=?,updated_at=? WHERE key=?').run(Number(action === 'restore'),Date.now(),key)
+      await this.audit(actor, action === 'remove' ? '删除工单分类' : '恢复工单分类', key)
       return
     }
     const zh = text(data.zh, 40)
     const en = text(data.en, 40)
     const now = Date.now()
-    if (existing) await this.db.prepare('UPDATE ticket_categories SET zh=?,en=?,enabled=1,updated_at=? WHERE key=?').run(zh,en,now,key)
+    if (existing) await this.db.prepare('UPDATE ticket_categories SET zh=?,en=?,updated_at=? WHERE key=?').run(zh,en,now,key)
     else await this.db.prepare('INSERT INTO ticket_categories(key,zh,en,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(key,zh,en,1,now,now)
     await this.audit(actor, existing ? '编辑工单分类' : '新增工单分类', key, `${zh} / ${en}`)
   }
 
   async created(actor: Actor, id: string, category: Category, priority: Priority, now: number) {
     const policy = await this.policy()
-    const owner = policy.routes[category] ?? null
+    const owner = Object.hasOwn(policy.routes,category) ? policy.routes[category] : null
     await this.db.prepare('INSERT INTO ops(ticket,assignee,waitingSince,firstDue) VALUES(?,?,?,?)').run(id, owner, now, now + policy.minutes[priority]*60000)
     await this.audit(actor, '创建工单', id, owner === null ? '' : '自动分派给 ' + await this.assignee(owner), now)
   }

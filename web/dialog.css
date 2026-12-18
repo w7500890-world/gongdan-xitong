@@ -2,18 +2,21 @@ dialog, #app .gate { border: 1px solid var(--line); border-radius: 20px; color: 
 dialog { padding: 0; width: min(560px, 94vw); max-width: none; max-height: none; box-shadow: 0 20px 70px #0003; }
 dialog::backdrop { background: #080b1199; backdrop-filter: blur(5px); }
 dialog { overflow: hidden; }
-dialog form { display: flex; flex-direction: column; min-height: 0; max-height: 92dvh; }
-dialog header, dialog footer { display: flex; gap: 10px; align-items: center; padding: 18px 23px; }
+dialog form { display: flex; flex-direction: column; max-height: 92dvh; overflow: clip; }
+dialog header, dialog footer { flex: none; display: flex; gap: 10px; align-items: center; padding: 18px 23px; }
 dialog header { border-bottom: 1px solid var(--line); }
-dialog footer { flex: 0 0 auto; border-top: 1px solid var(--line); background: var(--chat); justify-content: flex-end; padding-block: 16px; }
-dialog .fields { flex: 1 1 auto; min-height: 0; padding: 21px 23px; display: flex; flex-direction: column; gap: 17px; overflow-y: auto; overscroll-behavior: contain; }
+dialog footer { border-top: 1px solid var(--line); background: var(--chat); justify-content: flex-end; padding-block: 16px; }
+/* Keep the native fieldset at its natural height; only its wrapper scrolls. */
+dialog .form-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+dialog .fields { padding: 21px 23px; display: flex; flex-direction: column; gap: 17px; }
 .fields label, .fields .field { display: flex; flex-direction: column; gap: 7px; font-weight: 600; font-size: 13px; }
 .required::after { content: '*'; color: var(--hot); float: right; }
 .fields textarea, .fields select, .fields input { font-size: 14px; max-height: 32dvh; }
 .select-wrap { display: block; position: relative; }
 .select-wrap svg { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .fields select { appearance: none; padding-right: 32px; text-overflow: ellipsis; cursor: pointer; }
-dialog .file-picker .ticket-note { width: 100%; min-width: 0; box-sizing: border-box; }
+dialog form > .ticket-note { flex: none; min-width: 0; }
+dialog .attachment-alert { min-height: 42px; margin-block: 4px 12px; }
 dialog footer .btn, .gate .btn { padding: 0 18px; font-size: 14px; height: 38px; }
 #app .gate { width: min(375px,94vw); padding: 36px 30px; box-shadow: 0 8px 48px #16223908; }
 .gate p { color: var(--muted); }
@@ -38,4 +41,13 @@ dialog footer .btn, .gate .btn { padding: 0 18px; font-size: 14px; height: 38px;
   dialog .fields { gap: 11px; }
   dialog footer .btn { padding-inline: 12px; }
   dialog footer .btn.primary { min-width: 0; }
+}
+@media (max-height: 730px) {
+  dialog .fields { padding-block: 10px; gap: 9px; }
+  .fields label, .fields .field { gap: 5px; }
+  .fields textarea { min-height: 68px; height: 76px; }
+}
+@media (max-height: 480px) {
+  dialog header, dialog footer { padding-block: 8px; }
+  dialog .attachment-alert { margin-block: 2px 8px; }
 }

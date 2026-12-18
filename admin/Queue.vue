@@ -7,7 +7,7 @@ import { ArrowDown, Download, Filter, RefreshLeft, Search, StarFilled, Timer, Us
 import { ticketPage, dateTime, errorMessage } from '../shared/browser.ts'
 import { priorities, statuses, PAGE_SIZE } from '../shared/tickets.ts'
 import type { DeskPage, DeskTicket } from '../shared/desk.ts'
-import { activeCategories, batch, categoryName, confirmAction, context, counts, editable, exportCsv, fail, manager, operators, owner, remaining, statusType } from './state.ts'
+import { batch, categoryName, confirmAction, context, counts, editable, exportCsv, fail, manager, operators, owner, remaining, statusType } from './state.ts'
 
 const TicketDrawer = defineAsyncComponent(() => import('./TicketDrawer.vue'))
 const ElTableColumn = Column<DeskTicket>
@@ -123,7 +123,7 @@ onUnmounted(() => { generation++; clearTimeout(debounce) })
   </div>
   <div v-if="advanced" class="tools filters">
     <ElSelect v-model="filters.category" placeholder="全部分类" clearable @change="changePage()">
-    <ElOption v-for="item in activeCategories" :key="item.key" :value="item.key" :label="item.zh" />
+      <ElOption v-for="item in context?.categories" :key="item.key" :value="item.key" :label="item.enabled ? item.zh : item.zh+'（已删除）'" />
     </ElSelect>
     <ElSelect v-model="filters.priority" placeholder="全部优先级" clearable @change="changePage()">
       <ElOption v-for="(v,k) in priorities" :key="k" :value="k" :label="v[0]" />

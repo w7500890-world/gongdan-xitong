@@ -15,6 +15,7 @@ const list = ref<TicketPage>({ items: [], total: 0, active: 0 })
 const notices=useNotices(computed(()=>list.value.user?.id),false)
 const allowance=computed(()=>list.value.allowance)
 const categoryOptions = computed<CategoryMap>(() => list.value.categories || defaultCategories)
+const categoryLabels = computed<CategoryMap>(() => ({ ...list.value.retiredCategories, ...categoryOptions.value }))
 const reason=computed(()=>{
   const a=allowance.value
   if (!a) return ''
@@ -304,7 +305,7 @@ onUnmounted(() => {
           </div>
           <strong class="clip" :title="row.title">{{ row.title }}</strong>
           <div class="tags">
-            <span class="badge">{{ label(categoryOptions[row.category] || [row.category, row.category]) }}</span>
+            <span class="badge">{{ label(categoryLabels[row.category] || [row.category, row.category]) }}</span>
             <StatusTag :status="row.status" />
             <small v-if="row.priority === 'high'" class="high">{{ t('紧急','Urgent') }}</small>
             <time class="mobile-time" :title="dateTime(row.updatedAt)" :aria-label="dateTime(row.updatedAt)">{{ dateTime(row.updatedAt,true) }}</time>
@@ -326,7 +327,7 @@ onUnmounted(() => {
         <button class="icon" :disabled="page * PAGE_SIZE >= list.total" :aria-label="t('下一页','Next')" @click="goPage(1)"><ChevronRight :size="16" /></button>
       </div>
     </aside>
-    <Thread v-if="current" v-show="!!selected" :ticket="current" :categories="categoryOptions" :restrictions="allowance?.restrictions || []" :at-limit="!!allowance?.activeLimit && list.active>=allowance.activeLimit" @back="mobileThread = false" @updated="updated" @older="prepend" @notify="notify" @refresh="refresh()" />
+    <Thread v-if="current" v-show="!!selected" :ticket="current" :categories="categoryLabels" :restrictions="allowance?.restrictions || []" :at-limit="!!allowance?.activeLimit && list.active>=allowance.activeLimit" @back="mobileThread = false" @updated="updated" @older="prepend" @notify="notify" @refresh="refresh()" />
     <div v-if="!current || !selected" class="welcome">
       <LoaderCircle v-if="loading" class="spin" :size="24" />
       <template v-else>

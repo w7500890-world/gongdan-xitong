@@ -91,7 +91,7 @@ function reset() {
   <ElForm v-if="tab==='defaults'" class="limits-default" label-position="top" :disabled="busy || !result" @submit.prevent>
     <h2>每位用户的工单额度</h2>
     <div class="service-switches">
-      <ElSwitch v-model="service.enabled" aria-label="工单服务启用" active-text="工单服务启用" @change="dirty=true" />
+      <ElSwitch v-model="service.enabled" aria-label="工单服务启用" inactive-text="全局停用" active-text="工单服务启用" @change="dirty=true" />
       <ElSwitch v-model="service.allowCreate" aria-label="允许新建工单" active-text="允许新建工单" :disabled="!service.enabled" @change="dirty=true" />
     </div>
     <ElAlert v-if="!service.enabled || !service.allowCreate" class="service-alert" :type="service.enabled?'warning':'error'" show-icon :closable="false"

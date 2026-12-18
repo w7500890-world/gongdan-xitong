@@ -4,9 +4,10 @@ import { Paperclip, X, FileText, CircleX } from '@lucide/vue'
 import { MAX_FILES, MAX_BYTES, extensions } from '../shared/tickets.ts'
 import { t, fileSize, errorMessage } from '../shared/browser.ts'
 
+defineProps<{ externalError?: boolean }>()
 const files = defineModel<File[]>({ required: true })
+const error = defineModel<string>('error', { default: '' })
 const input = ref<HTMLInputElement>()
-const error = ref('')
 function choose() {
   const element = input.value!
   const next = [...files.value, ...Array.from(element.files || [])]
@@ -31,6 +32,6 @@ function choose() {
       @click="files = files.filter((_, index) => i !== index); error = ''">
       <FileText :size="14" /><span class="clip">{{ file.name }}</span><small>{{ fileSize(file.size) }}</small><X :size="13" />
     </button>
-    <small v-if="error" role="alert" class="ticket-note error"><CircleX :size="18" />{{ errorMessage(error) }}</small>
+    <small v-if="error && !externalError" role="alert" class="ticket-note error"><CircleX :size="18" />{{ errorMessage(error) }}</small>
   </div>
 </template>

@@ -72,4 +72,5 @@ export interface TicketPage {
   unreadTotal?: number
   nextDeadline?: number | null
   categories?: CategoryMap
+  retiredCategories?: CategoryMap
 }

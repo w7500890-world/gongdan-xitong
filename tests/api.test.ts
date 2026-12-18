@@ -71,6 +71,45 @@ test('ticket categories can be added, used by clients, and retired without losin
     { title: 'custom', category: 'product_issue', priority: 'normal', text: 'test', files: [] }), /invalid/)
   assert.equal((await store.detail(support, id)).category, 'product_issue')
 })
+test('category management guards permissions, routing, historical labels, duplicate IDs and the last active category', async t => {
+  const f = await fixture(true)
+  t.after(f.close)
+  const key = await login(f.adminURL,f.password)
+  const save = (data:object, token = key) => send(f.adminURL,'desk/category',token,JSON.stringify(data))
+  const context = async ():Promise<Context> => (await send(f.adminURL,'desk/context',key)).json()
+  const category = {key:'product_issue',zh:'产品问题',en:'Product issues',action:'create'}
+  const remove = {key:category.key,action:'remove'}
+  const staff = {login:'ticket_agent',level:'agent',name:'客服',enabled:1,password:'temporary-test-password'}
+  assert.equal((await send(f.adminURL,'desk/member',key,JSON.stringify(staff))).status,200)
+  const agent = await login(f.adminURL,staff.password,staff.login)
+  assert.equal((await save(category,agent)).status,403)
+  assert.equal((await save(category)).status,200)
+  assert.equal((await save({...category,zh:'不能覆盖'})).status,409)
+  const policy = (await context()).policy
+  assert.equal((await send(f.adminURL,'desk/policy',key,JSON.stringify({...policy,routes:{product_issue:0}}))).status,200)
+  assert.equal((await (await save(remove)).json()).error,'categoryInUse')
+  assert.equal((await send(f.adminURL,'desk/policy',key,JSON.stringify(policy))).status,200)
+  const data = form()
+  data.set('category',category.key)
+  const ticket:Conversation = await (await send(f.clientURL,'tickets','alice',data)).json()
+  assert.ok(ticket.id)
+  assert.equal((await save(remove,agent)).status,403)
+  assert.equal((await save(remove)).status,200)
+  assert.equal((await save({...category,action:'edit'})).status,409)
+  const page = await (await send(f.clientURL,'tickets?q='+encodeURIComponent('产品问题'),'alice')).json()
+  assert.equal(page.items[0].id,ticket.id)
+  assert.equal(page.categories.product_issue,undefined)
+  assert.deepEqual(page.retiredCategories.product_issue,['产品问题','Product issues'])
+  assert.equal((await (await send(f.clientURL,'tickets','bob')).json()).retiredCategories.product_issue,undefined)
+  const change = (value:string) => send(f.adminURL,'desk/batch',key,JSON.stringify({action:'category',value,tickets:[{id:ticket.id,version:ticket.version}]}))
+  assert.equal((await change('product_issue')).status,400)
+  assert.equal((await change('api')).status,200)
+  assert.equal((await save({key:category.key,action:'restore'})).status,200)
+  for (const item of (await context()).categories) {
+    if (item.key !== category.key) assert.equal((await save({key:item.key,remove:true})).status,200)
+  }
+  assert.equal((await (await save(remove)).json()).error,'lastCategory')
+})
 test('update tasks require a fresh reviewed SHA, can only be claimed once and enforce ordering',async t=>{
   const s=await testStore()
   t.after(()=>s.db.close())

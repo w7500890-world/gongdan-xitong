@@ -34,7 +34,10 @@ export function restoreDraft(user: number, scope: string, categoryMap: CategoryM
     const data = JSON.parse(raw)
     if (data.until > Date.now() && typeof data.text === 'string' && data.text.length <= 8000 &&
       (data.title === undefined || (typeof data.title === 'string' && data.title.length <= 100)) &&
-      (!data.category || Object.hasOwn(categoryMap,data.category)) && (!data.priority || Object.hasOwn(priorities,data.priority))) return data
+      (!data.priority || Object.hasOwn(priorities,data.priority))) {
+      if (data.category !== undefined && !Object.hasOwn(categoryMap,data.category)) data.category = ''
+      return data
+    }
     sessionStorage.removeItem(key)
   } catch { /* storage may be disabled by the host */ }
 }

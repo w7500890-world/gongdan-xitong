@@ -159,6 +159,7 @@ async function mutate(action: string, value?: string | number | null) {
           </ElSelect>
         </ElFormItem>
         <ElFormItem label="分类"><ElSelect :model-value="ticket.category" @change="mutate('category',$event)">
+          <ElOption v-if="!activeCategories.some(c => c.key === ticket?.category)" :label="categoryName(ticket.category)+'（已删除）'" :value="ticket.category" disabled />
           <ElOption v-for="item in activeCategories" :key="item.key" :label="item.zh" :value="item.key" />
         </ElSelect></ElFormItem>
         <ElFormItem label="优先级"><ElSelect :model-value="ticket.priority" @change="mutate('priority',$event)">

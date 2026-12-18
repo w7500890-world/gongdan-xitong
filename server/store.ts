@@ -51,9 +51,13 @@ export class Store {
 
   list(actor: Actor, query = new URLSearchParams(), ip=''): Promise<TicketPage> {
     return this.transaction(async () => {
-      const categoryMap = await this.ops.categoryMap(actor.role === 'client')
-      if (actor.role === 'admin') return { ...await deskList(this.db, actor, await this.ops.policy(), query, categoryMap), categories: categoryMap }
-      return { ...await this.governance.snapshot(actor.id,ip), ...await customerList(this.db,actor,query,categoryMap), responseMinutes:(await this.ops.policy()).minutes, categories: categoryMap }
+      if (actor.role === 'admin') {
+        const categories = await this.ops.categoryMap(false)
+        return { ...await deskList(this.db, actor, await this.ops.policy(), query, categories), categories }
+      }
+      const { categories, retiredCategories } = await this.ops.customerCategories(actor.id)
+      return { ...await this.governance.snapshot(actor.id,ip), ...await customerList(this.db,actor,query,{...retiredCategories,...categories}),
+        responseMinutes:(await this.ops.policy()).minutes, categories, retiredCategories }
     }, false)
   }
 
@@ -185,6 +189,8 @@ export class Store {
     check(Array.isArray(tickets) && tickets.length > 0 && tickets.length <= PAGE_SIZE)
     const now = Date.now()
     await this.transaction(async () => {
+      if (action === 'category') await this.ops.requireCategory(value)
+      const labels: CategoryMap | Record<string, readonly string[]> = action === 'category' ? await this.ops.categoryMap(false) : priorities
       for (const item of tickets) {
         check(item && typeof item.id === 'string' && Number.isInteger(item.version))
         const id = item.id as string
@@ -207,7 +213,6 @@ export class Store {
           await this.db.prepare('INSERT INTO notes(ticket,author,body,time) VALUES(?,?,?,?)').run(id, actor.name, text(value, 4000), now)
           await this.ops.audit(actor, '内部备注', id)
         } else if (action === 'priority' || action === 'category') {
-          const labels: CategoryMap | Record<string, readonly string[]> = action === 'priority' ? priorities : await this.ops.categoryMap(false)
           check(typeof value === 'string' && Object.hasOwn(labels, value))
           await this.db.prepare(`UPDATE tickets SET ${action}=? WHERE id=?`).run(value, id)
           await this.ops.audit(actor, action === 'priority' ? '调整优先级' : '修改分类', id, `${labels[t[action]][0]} → ${labels[value][0]}`)
