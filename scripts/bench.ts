@@ -1,13 +1,13 @@
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { Store } from '../server/store.ts'
+import { testStore } from '../tests/database.ts'
 import { AdminAuth } from '../server/auth.ts'
 import { makeServer } from '../server/http.ts'
 
 // Synthetic data only. Both servers share an isolated, short-lived in-memory DB.
-const store = new Store(':memory:')
+const store = await testStore()
 const password = randomUUID()
-const admin = makeServer(store, { role: 'admin', admin: new AdminAuth(password) })
+const admin = makeServer(store, { role: 'admin', admin: new AdminAuth(password,'qa_owner','admin') })
 const client = makeServer(store, { role: 'client', api: {
   async verify() { return { id: 1, name: 'bench', email: '', role: 'client' } },
 } })
@@ -38,19 +38,19 @@ async function measure(label: string, url: string, key: string, conditional = fa
 }
 try {
   const now = Date.now()
-  store.db.exec(`
+  await store.db.exec(`
     BEGIN;
     WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<60000)
-    INSERT INTO tickets SELECT printf('20260101-%06d',i),i,'Sample','test@example.test','API request '||i,
+    INSERT INTO tickets SELECT '20260101-'||lpad(i::text,6,'0'),i,'Sample','test@example.test','API request '||i,
       'api','normal',CASE i%3 WHEN 0 THEN 'closed' WHEN 1 THEN 'open' ELSE 'replied' END,${now}-i*1000,${now}-i*1000,1 FROM seq;
     INSERT INTO ops(ticket,waitingSince,firstDue) SELECT id,CASE WHEN status='open' THEN ${now}-3600000 END,createdAt+14400000 FROM tickets;
     WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<6000)
     INSERT INTO messages(ticket,role,action,text,createdAt) SELECT '20260101-000001',
-      CASE i%2 WHEN 0 THEN 'client' ELSE 'admin' END,'reply',printf('diagnostic %06d %0180d',i,i),${now}-6000+i FROM seq;
+      CASE i%2 WHEN 0 THEN 'client' ELSE 'admin' END,'reply','diagnostic '||i||repeat('0',180),${now}-6000+i FROM seq;
     COMMIT;`)
   const desk = await start(admin)
   const portal = await start(client)
-  const login = await fetch(desk+'login', { method:'POST', headers:{ ...baseHeaders,'x-ticket-login':'admin' }, body:password })
+  const login = await fetch(desk+'login', { method:'POST', headers:{ ...baseHeaders,'x-ticket-login':'qa_owner' }, body:password })
   const { key } = await login.json()
   console.log('Node', process.version, '60,000 tickets, 6,000 messages, 3 warmups + 20 HTTP samples')
   await measure('admin full',desk+'tickets?view=all',key)
@@ -58,5 +58,5 @@ try {
   await measure('client full thread',portal+'tickets/20260101-000001','bench')
   await measure('client first screen',portal+'tickets/20260101-000001?recent=1','bench')
 } finally {
-  admin.close(); client.close(); store.db.close()
+  admin.close(); client.close(); await store.db.close()
 }

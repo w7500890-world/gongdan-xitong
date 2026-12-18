@@ -1,10 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { unlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { Store } from '../server/store.ts'
+import { testStore } from './database.ts'
 import { AdminAuth, Sub2Api } from '../server/auth.ts'
 import { makeServer, unifiedServer } from '../server/http.ts'
 
@@ -16,8 +13,7 @@ export async function listen(server: Server) {
   return `http://127.0.0.1:${addr.port}`
 }
 
-export async function fixture(unified=false) {
-  const path = join(tmpdir(), `ticket-test-${randomUUID()}.sqlite`)
+export async function fixture(unified=false,slug='admin') {
   const password = randomUUID()
   const revoked=new Set<string>()
   let verifications=0
@@ -48,13 +44,13 @@ export async function fixture(unified=false) {
     } else res.writeHead(404).end('{}')
   })
   const base = await listen(upstream)
-  const clientStore = new Store(path)
-  const adminStore = new Store(path)
+  const clientStore = await testStore()
+  const auth=new AdminAuth(password,'qa_owner',slug)
   const api=new Sub2Api(base + '/api/v1')
-  const client = unified ? unifiedServer(clientStore,api,new AdminAuth(password)) : makeServer(clientStore, { role: 'client', api })
-  const admin = unified ? client : makeServer(adminStore, { role: 'admin', admin: new AdminAuth(password) })
+  const client = unified ? unifiedServer(clientStore,api,auth) : makeServer(clientStore, { role: 'client', api })
+  const admin = unified ? client : makeServer(clientStore, { role: 'admin', admin: auth })
   const clientURL = await listen(client)+(unified?'/tickets':'')
-  const adminURL = unified ? clientURL+'/admin' : await listen(admin)
+  const adminURL = unified ? clientURL+'/'+slug : await listen(admin)
   return {
     password, clientURL, adminURL, revoked, verifications:()=>verifications,
     async close() {
@@ -62,9 +58,7 @@ export async function fixture(unified=false) {
         s.close(() => done())
         s.closeAllConnections()
       })))
-      clientStore.db.close()
-      adminStore.db.close()
-      unlinkSync(path)
+      await clientStore.db.close()
     },
   }
 }

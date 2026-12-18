@@ -1,3 +1,8 @@
+FROM node:24-bookworm-slim AS dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -21,7 +26,7 @@ ARG TICKETS_REVISION
 ENV TICKETS_REVISION=$TICKETS_REVISION
 RUN mkdir -p /data && chown node:node /data
 COPY --from=build /app/package.json ./
-COPY --from=build /app/node_modules/nodemailer/ node_modules/nodemailer/
+COPY --from=dependencies /app/node_modules/ node_modules/
 COPY --from=build /app/dist/ dist/
 COPY --from=build /app/server/ server/
 COPY --from=build /app/shared/ shared/
@@ -33,6 +38,8 @@ ENTRYPOINT ["node", "server/main.ts"]
 
 # Only the local preview includes the simulated customer and sample tickets.
 FROM runtime AS preview-client
+COPY --from=build /app/node_modules/@electric-sql/pglite/ node_modules/@electric-sql/pglite/
+COPY tests/database.ts tests/database.ts
 COPY scripts/preview-client.ts scripts/preview-client.ts
 ENTRYPOINT ["node", "scripts/preview-client.ts"]
 

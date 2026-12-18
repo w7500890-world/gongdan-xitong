@@ -21,18 +21,23 @@ type Job={job:string;current:string;latest:string;phase:'fetching'|'building'}
 
 function snapshot(id:string) {
   mkdirSync('.data/backups',{recursive:true,mode:0o700})
-  const path=`.data/backups/${id}.sqlite`
+  const path=`.data/backups/${id}.dump`
+  const pg=[...compose,'exec','-T','tickets-postgres']
   const fd=openSync(path+'.partial','wx',0o600)
   try {
-    execFileSync('docker',[...exec,'server/maintenance.ts','backup'],{...options,timeout:300000,stdio:['ignore',fd,'pipe']})
+    execFileSync('docker',[...pg,'pg_dump','-U','tickets_app','-d','tickets','-Fc'],{...options,timeout:300000,stdio:['ignore',fd,'pipe']})
     fsyncSync(fd)
   } finally { closeSync(fd) }
+  const input=openSync(path+'.partial','r')
+  try {
+    execFileSync('docker',[...pg,'pg_restore','--file=/dev/null'],{...options,timeout:300000,stdio:[input,'ignore','pipe']})
+  } finally { closeSync(input) }
   renameSync(path+'.partial',path)
 }
 
 function build(commit:string,tag:string) {
   // Changes to the trusted build/host boundary require an operator review.
-  git('diff','--exit-code','--quiet','HEAD',commit,'--','Dockerfile','.dockerignore','.gitattributes','compose.yaml','compose.stack.yaml','scripts/updater.ts')
+  git('diff','--exit-code','--quiet','HEAD',commit,'--','Dockerfile','.dockerignore','.gitattributes','compose.yaml','compose.stack.yaml','scripts/updater.ts','deploy/init-postgres.sql')
   const input=execFileSync('git',['archive','--format=tar',commit,'Dockerfile','.dockerignore','package.json','package-lock.json',
     'tsconfig.json','vite.config.ts','web','admin','shared','server','tests','scripts/preview-client.ts'],
     {...options,maxBuffer:64*1024*1024,stdio:['ignore','pipe','pipe']})

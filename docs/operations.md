@@ -6,13 +6,13 @@
 
 | 场景 | 文件 | 服务 | 环境文件 | 工单数据卷（逻辑名） |
 | --- | --- | --- | --- | --- |
-| 已有 Sub2API | [compose.yaml](../compose.yaml) | tickets | `.env` | `tickets-data` |
-| 新装独立整套系统 | [compose.stack.yaml](../compose.stack.yaml) | nginx、tickets、sub2api、postgres、redis | `.data/production.env` | `tickets` |
-| 开发预览 | [compose.preview.yaml](../compose.preview.yaml) | tickets（模拟用户） | 自动生成预览密码 | `preview-data` |
+| 已有 Sub2API | [compose.yaml](../compose.yaml) | tickets、tickets-postgres | `.env` | `tickets-pg`、`tickets-data` |
+| 新装独立整套系统 | [compose.stack.yaml](../compose.stack.yaml) | nginx、tickets、tickets-postgres、sub2api、postgres、redis | `.data/production.env` | `tickets-pg`、`tickets` |
+| 开发预览 | [compose.preview.yaml](../compose.preview.yaml) | tickets（模拟用户） | 自动生成预览密码 | 内存临时数据 |
 
-生产编排都只运行一个工单容器。前台和后台共用同一域名、端口与 SQLite WAL 数据库。`/tickets/` 是工单内部路由，后台默认 `/tickets/admin/`。不要在同一个端口同时运行两份编排。不要用预览服务接收真实工单。
+前台和后台共用一个应用容器、域名和端口。后台路径为 `/tickets/<TICKETS_ADMIN_PATH>/`。PostgreSQL 18 使用单独的内部网络和 `tickets-pg` 卷；应用只拿到 `tickets_app` 的口令，无超级用户、建库或管理角色权限。旧应用卷承载升级源和代理心跳。不要用预览服务接收真实工单。
 
-以下为 Linux Bash 命令，默认从仓库根目录执行。准备 Docker Engine、Compose v2（支持 `up --wait`）、Git、curl、OpenSSL、可用 DNS、HTTPS 证书及反向代理。构建需要访问基础镜像和 npm 官方仓库。完整编排初始化和可选更新服务需要宿主机 Node.js 24.12+。单机本地文件系统，预留至少可同时容纳数据库、快照及新旧镜像的可用空间。不要把 WAL 数据库放到共享网络盘或运行多台写入实例。
+以下为 Linux Bash 命令，默认从仓库根目录执行。准备 Docker Engine、Compose v2（支持 `up --wait`）、Git、curl、OpenSSL、可用 DNS、HTTPS 证书及反向代理。构建需要访问基础镜像和 npm 官方仓库。完整编排初始化和可选更新服务需要宿主机 Node.js 24.12+。单机本地文件系统，预留至少可同时容纳数据库、快照及新旧镜像的可用空间。不要把数据库卷放到共享网络盘或运行多台写入实例。
 
 ```bash
 docker version
@@ -31,9 +31,7 @@ git rev-parse HEAD
 ### 2.1 配置
 
 ```bash
-cp -n .env.example .env
-chmod 600 .env
-openssl rand -hex 32
+npm run setup  # Node.js 24.12+，已有 .env 请手动补充变量
 ```
 
 在受控终端编辑 `.env`。每套环境使用独立密码，留意 Shell 中同名变量会优先于环境文件。不要把展开的 `docker compose config`、完整 `docker inspect` 或 `.env` 粘贴到日志中。
@@ -41,12 +39,26 @@ openssl rand -hex 32
 | 变量 | 说明 |
 | --- | --- |
 | `SUB2API_API_BASE` | 必填，例如 `https://api.example.com/api/v1`。固定、可信、容器可达、不重定向的地址。容器内 `127.0.0.1` 不是宿主机。仅同一受控私网可用 `http://sub2api:8080/api/v1`。 |
-| `ADMIN_PASSWORD` | 必填，使用上面生成的随机值，至少 16 位。对应内建 `admin`，不是 Sub2API 密码。 |
+| `TICKETS_ADMIN`、`ADMIN_PASSWORD` | 内建账号（2 至 48 位小写字母、数字或 `_.@-`，不能是 `admin`）与独立随机密码（至少 16 位）。 |
+| `TICKETS_ADMIN_PATH` | 管理入口单段，建议 `admin-` 加 24 位随机十六进制，不含 `/`。仅通过环境配置变更。 |
+| `TICKETS_PG_ROOT_PASSWORD`、`TICKETS_PG_PASSWORD` | 初始化管理员及应用角色口令。分别用 `openssl rand -hex 32` 生成。仅首次空卷初始化，后续换密需同步修改库内角色。 |
+| `SMTP_SECRET_KEY` | 必填，`openssl rand -hex 32` 生成的独立密钥。勿丢失或随更新重新生成，否则无法解密 SMTP 配置。 |
 | `CLIENT_BIND`、`CLIENT_PORT` | 默认 `127.0.0.1:8787`。调整端口后同步修改 Nginx 工单和注销的上游。不要裸露公网。 |
 | `CLIENT_TRUSTED_PROXY` | 可选，仅填工单容器实际看到的 Nginx 直连源 IP（包括 Docker 网关转换）。留空将使用直接连接地址。不能填客户 IP 或网段。 |
 | `SMTP_HOST`、`SMTP_PORT` | 可选，465 为隐式 TLS，其余端口要求 STARTTLS。 |
 | `SMTP_USER`、`SMTP_PASSWORD`、`SMTP_FROM` | 可选邮件凭据及发件人。另需在后台配置收件人、通知事件并测试。 |
-| `TICKETS_REVISION` | 可选构建参数，完整 Git SHA。示例仅在构建命令设置，不要在环境文件写死。 |
+| `TICKETS_REVISION` | 构建时的完整 Git SHA；手动重建时使用实际检出的提交。 |
+
+### 从旧版迁移
+
+1. 先停更新代理，在维护窗口停旧 `tickets`。保留旧镜像、编排、环境文件与完整 `/data`（含 `tickets.sqlite`、WAL 和 SHM）。对照 `docker inspect` 确认卷和项目名，不能把空目录当作旧卷。
+2. 审核 1.11 版本的编排、初始化 SQL 和更新代理；保留原密码，补齐上表变量。确认 `deploy/init-postgres.sql` 可读，在原项目启动 `tickets-postgres` 后再启动应用。数据库无须对外发布端口。
+3. 仅首次初始化会只读打开 `/data/tickets.sqlite`，检查完整性和外键，在同一 PostgreSQL 事务内复制业务表、校验数量、恢复序列和标记完成。源文件不存在视为全新安装。设备、旧入口和更新任务不迁移。错误时停止切流并核查源数据，不要删卷重试。
+4. 对照日志和旧快照核对工单、消息、员工、附件数量及内容。确认原管理员密码搭配新账号有效，新入口加入仅管理员菜单。保留离线快照，更新受信 Git 基线及宿主代理后启动代理。回退到旧版需使用原编排、旧镜像与旧卷，先核对迁移后增量。
+
+### SMTP 服务
+
+内建管理员登录「系统设置 → SMTP 服务」填写公网邮件域名、465/587/2525 端口、TLS 或 STARTTLS、发件地址、用户名和授权码。采用 AES-256-GCM 加密保存，不回显授权码。连接与用户名不变时留空保留原值，变更后须重新填写。移除数据库配置则回退到环境变量。先给受控邮箱发测试邮件，再在「邮件提醒」启用所需事件。浏览器通知无需 SMTP。
 
 ### 2.2 启动
 
@@ -57,7 +69,7 @@ docker compose ps
 curl -fsS http://127.0.0.1:8787/tickets/healthz
 ```
 
-应返回 `{"ok":true}`。健康检查只覆盖工单进程及 SQLite，不证明上游登录、邮件或更新服务可用。
+应返回 `{"ok":true}`。健康检查只覆盖工单进程及 PostgreSQL，不证明上游登录、邮件或更新服务可用。
 
 ### 2.3 Nginx 接入
 
@@ -111,14 +123,9 @@ curl -fsS http://127.0.0.1:8787/tickets/healthz
 
 如同时使用独立的文档系统，完整编排的 Nginx 已为 `/docs/` 预留同源入口。主站启动后，在文档项目的 `.env` 中设置 `DOCS_NETWORK=tickets-live_internal`、`DOCS_NETWORK_EXTERNAL=true` 和 `TRUSTED_PROXY=172.30.211.30`（按实际网络与网关地址修改），再启动文档编排。网关按请求解析 `docs:8080`，无需等待文档服务即可启动。确认主站 `/docs/healthz` 返回 `{"ok":true}` 后，将文档菜单指向主站的 `/docs/` 完整 URL，不能直接填独立端口。停止整套主站并移除网络前，先停止并移除文档容器。
 
-1. 在 Sub2API 系统设置创建用户可见的自定义菜单，名称“工单支持”，站内嵌入 URL `https://api.example.com/tickets/`。协议、主机、端口必须相同。不要手动拼接 token。可另建仅管理员可见的 `/tickets/admin/` 菜单；仍须单独登录工单后台。
+1. 在 Sub2API 系统设置创建用户可见的自定义菜单，名称“工单支持”，站内嵌入 URL `https://api.example.com/tickets/`。协议、主机、端口必须相同。不要手动拼接 token。可另建仅管理员可见的 `/tickets/<TICKETS_ADMIN_PATH>/` 菜单；仍须单独登录工单后台。
 2. 勾选隐藏「在新窗口打开」。客户端只在同源 `/custom/<菜单 ID>` 页的 `iframe.custom-embed-frame` 内启动，`ui_mode` 和 `src_url` 不作为入口凭证。菜单令牌优先，仅在没有传入 `token` 时尝试同源 `auth_token`。页面清理查询参数，先验证 `/tickets/api/session`，后加载列表。入口校验不是 API 身份验证，每次请求仍由固定上游 `/auth/me` 核验，`user_id` 只能用于一致性校验。
-3. 使用 `admin` 和工单环境密码首次登录。「系统设置 → 管理入口」只填写段名（如 `support`）；更改后入口为 `/tickets/support/`，旧入口失效，全部员工需重新登录。同步更新管理员菜单。忘记入口时可在容器内只读查询：
-
-```bash
-docker compose exec -T tickets node --input-type=module -e "import {DatabaseSync} from 'node:sqlite'; const db=new DatabaseSync('/data/tickets.sqlite',{readOnly:true}); console.log(db.prepare('SELECT slug FROM desk_entry WHERE id=1').get().slug); db.close()"
-```
-
+3. 首次使用 `TICKETS_ADMIN` 和 `ADMIN_PASSWORD` 登录。变更 `TICKETS_ADMIN_PATH` 后运行 `docker compose up -d --no-build --force-recreate --wait tickets`，同步更新管理员菜单。旧入口失效、全部员工重新登录。登录后按角色授权，无需重复输入管理密码。
 4. 为成员创建独立账号。后台普通会话有效期 8 小时，服务重启后失效；可信设备可保持登录 30 天。修改员工账号、密码或停用时旧会话失效。忘记内建密码时更新环境变量并仅重建 `tickets`，然后核实会话撤销。
 
 **菜单与直链共用登录**：先登录 Sub2API，再从管理菜单或同源直链勾选「记住密码」并登录工单后台。两个入口共用管理 API 路径下的 `ticket_desk`，服务端根据 `/auth/me` 返回的账号 ID 恢复登录，Token 正常刷新不延长 30 天期限。切换账号、缺失身份或验证失败不能恢复。没有登录主站时单独记住的直链设备不会自动绑定日后登录的账号。旧版 `ticket_menu` 仅在没有新凭证且身份匹配时兼容；两个旧凭证并存时，重新登录一次即可统一。退出工单后台会撤销当前浏览器的设备凭证，不影响文档后台。

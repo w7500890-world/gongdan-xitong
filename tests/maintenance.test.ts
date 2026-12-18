@@ -1,60 +1,56 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs'
+import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { Store } from '../server/store.ts'
-import { customerSession } from '../server/auth.ts'
+import { importSQLite } from '../server/migrate.ts'
+import { customerSession, support } from '../server/auth.ts'
+import { isolated,testStore } from './database.ts'
 
-test('session revocation survives restart, is scoped by account and session, and stores no bearer token',t=>{
-  const dir = mkdtempSync(join(tmpdir(),'ticket-session-'))
-  t.after(()=>{for (const name of readdirSync(dir)) unlinkSync(join(dir,name)); rmdirSync(dir)})
-  const path = join(dir,'tickets.sqlite')
-  const now = Math.floor(Date.now()/1000)
-  const token = (sid:string,exp:number)=>'header.'+Buffer.from(JSON.stringify({sid,exp})).toString('base64url')+'.test'
-  const first = new Store(path)
-  try {
-    const pending = customerSession(first.db,token('one',now+30),1)
-    pending.check()
-    customerSession(first.db,token('one',now+60),1).revoke()
-    assert.throws(()=>pending.check(),/auth/)
-    assert.equal(first.db.prepare('SELECT length(fingerprint) n FROM customer_logouts').get()?.n,32)
-  } finally { first.db.close() }
-  const restarted = new Store(path)
-  try {
-    assert.throws(()=>customerSession(restarted.db,token('one',now+30),1).check(),/auth/)
-    assert.throws(()=>customerSession(restarted.db,token('two',now-1),1).check(),/auth/)
-    customerSession(restarted.db,token('two',now+60),1).check()
-    customerSession(restarted.db,token('one',now+60),2).check()
-  } finally { restarted.db.close() }
+test('session revocation survives a reopen, scoped by account and session and stores no bearer token',async t=>{
+  const first=await testStore()
+  t.after(()=>first.db.close())
+  const now=Math.floor(Date.now()/1000)
+  const token=(sid:string,exp:number)=>'header.'+Buffer.from(JSON.stringify({sid,exp})).toString('base64url')+'.test'
+  const pending=customerSession(first.db,token('one',now+30),1)
+  await pending.check()
+  await customerSession(first.db,token('one',now+60),1).revoke()
+  await assert.rejects(()=>pending.check(),/auth/)
+  assert.equal((await first.db.prepare('SELECT length(fingerprint) n FROM customer_logouts').get())?.n,32)
+  const restarted=await Store.open(first.db,'qa_owner','a'.repeat(64))
+  await assert.rejects(()=>customerSession(restarted.db,token('one',now+30),1).check(),/auth/)
+  assert.throws(()=>customerSession(restarted.db,token('two',now-1),1),/auth/)
+  await customerSession(restarted.db,token('two',now+60),1).check()
+  await customerSession(restarted.db,token('one',now+60),2).check()
 })
 
-test('online backup round-trips WAL messages and attachments, refuses invalid or occupied destinations', t => {
-  const dir = () => {
-    const path = mkdtempSync(join(tmpdir(),'ticket-snapshot-'))
-    t.after(() => { for (const name of readdirSync(path)) unlinkSync(join(path,name)); rmdirSync(path) })
-    return path
-  }
-  const src = dir(), dst = dir()
-  function run(mode: string, path: string, input?: Buffer) {
-    return spawnSync(process.execPath, ['server/maintenance.ts',mode], { env:{...process.env,DATA_DIR:path},input })
-  }
-  const user = { id:1, name:'A', role:'client', email:'' } as const
-  const db = new Store(join(src,'tickets.sqlite'))
-  const id = db.create(user,{ category:'api',priority:'normal',title:'Test',text:'request',files:[{name:'a.log',bytes:Buffer.from('sample')}] })
-  const snapshot = run('backup',src)
-  db.db.close()
-  assert.equal(snapshot.status,0,snapshot.stderr.toString())
-  assert.notEqual(run('restore',dst,Buffer.from('bad file')).status,0)
-  assert.deepEqual(readdirSync(dst),[])
-  const restored = run('restore',dst,snapshot.stdout)
-  assert.equal(restored.status,0,restored.stderr.toString())
-  assert.notEqual(run('restore',dst,snapshot.stdout).status,0)
-  const copy = new Store(join(dst,'tickets.sqlite'))
-  try {
-    const m = copy.detail(user,id).messages[0]
-    assert.equal(m.text,'request')
-    assert.equal(Buffer.from(copy.file(user,id,m.files[0].id).bytes).toString(),'sample')
-  } finally { copy.db.close() }
+test('offline SQLite import rolls back on missing tables, preserves IDs and bytes and runs only once',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'ticket-import-')),file=join(dir,'legacy.sqlite')
+  t.after(()=>{unlinkSync(file);rmdirSync(dir)})
+  const legacy=new DatabaseSync(file)
+  legacy.exec(`CREATE TABLE staff(id INTEGER,login TEXT,name TEXT,hash TEXT,level TEXT,enabled INTEGER);
+    INSERT INTO staff VALUES(0,'admin','管理员','','manager',1);
+    CREATE TABLE tickets(id TEXT,userId INTEGER,name TEXT,email TEXT,title TEXT,category TEXT,priority TEXT,status TEXT,createdAt INTEGER,updatedAt INTEGER);
+    INSERT INTO tickets VALUES('20260101-ABCDEF',1,'Customer','','Test','api','normal','open',1,1);
+    CREATE TABLE messages(id INTEGER,ticket TEXT,role TEXT,action TEXT,text TEXT,createdAt INTEGER);
+    INSERT INTO messages VALUES(34,'20260101-ABCDEF','client','reply','saved',1);
+    CREATE TABLE files(id INTEGER,message INTEGER,name TEXT,bytes BLOB);
+    INSERT INTO files VALUES(7,34,'test.log',X'00AABBFF');`)
+  legacy.close()
+  const db=await isolated()
+  t.after(()=>db.close())
+  const load=()=>Store.open(db,'random_owner','a'.repeat(64),()=>importSQLite(db,file))
+  await assert.rejects(load,/旧表结构/)
+  const more=new DatabaseSync(file)
+  for(const table of ['customer_flags','ops','watches','notes','audit','snippets','policy','quota_defaults','access_rules','ticket_origin','customer_logouts','notify_config','notices','mail_jobs','overdue_sent'])more.exec(`CREATE TABLE ${table}(id INTEGER)`)
+  more.close()
+  const store=await load()
+  const id='20260101-ABCDEF'
+  assert.equal(Buffer.from((await store.file(support,id,7)).bytes).toString('hex'),'00aabbff')
+  await store.change(support,id,'reply',{text:'ok',files:[]})
+  const reopened=await load()
+  assert.deepEqual((await reopened.detail(support,id)).messages.map(m=>m.id),[34,35])
+  assert.equal((await reopened.ops.context(support)).me.login,'random_owner')
 })

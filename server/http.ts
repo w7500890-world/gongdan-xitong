@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises'
 import { createHmac, randomBytes } from 'node:crypto'
 import { AdminAuth, customerSession, deviceLifetime, sourceIP, type Sub2Api } from './auth.ts'
-import { Entry, mount } from './entry.ts'
+import { mount } from './entry.ts'
 import { HttpError, readBody, readObject, readForm, replyInput, ticketInput } from './input.ts'
 import { check, memberHash, permit } from './operations.ts'
 import { report } from './reports.ts'
@@ -11,16 +11,14 @@ import { PAGE_SIZE } from '../shared/tickets.ts'
 import type { Store } from './store.ts'
 
 type Client = { role: 'client'; api: Pick<Sub2Api, 'verify'>; preview?: boolean; menuOnly?: boolean }
-type Desk = { role: 'admin'; admin: AdminAuth; entry?: Entry; api?: Pick<Sub2Api, 'verify'> }
+type Desk = { role: 'admin'; admin: AdminAuth; api?: Pick<Sub2Api, 'verify'> }
 type Auth = Client | Desk
-type App = { role:'app'; client:Client; desk:Desk & { entry:Entry }; proxy:string }
+type App = { role:'app'; client:Client; desk:Desk; proxy:string }
 
-// data_version sees the other container's commits, total_changes sees this connection's writes.
 const signingKey = randomBytes(32)
-function listTag(store: Store, identity: unknown, search: string) {
-  const external = store.db.prepare('PRAGMA data_version').get()!.data_version
-  const own = store.db.prepare('SELECT total_changes() AS n').get()!.n
-  const state = JSON.stringify([identity,search,external,own])
+async function listTag(store: Store, identity: unknown, search: string) {
+  const generation = (await store.db.prepare('SELECT generation FROM ticket_meta WHERE id=1').get())!.generation
+  const state = JSON.stringify([identity,search,generation])
   return (until: number) => `"${until}.${createHmac('sha256',signingKey).update(state).update(String(until)).digest('base64url')}"`
 }
 
@@ -53,10 +51,10 @@ function deskDevice(req:IncomingMessage, res:ServerResponse) {
     if ((!site && !origin) || (site && site!=='same-origin') || (origin && origin!==expected)) throw new HttpError(403,'forbidden')
   }
   // The browser's default path is the external desk API directory, including any proxy prefix.
-  function replace(desk:Desk,store:Store,token='') {
+  async function replace(desk:Desk,store:Store,token='') {
     if (!token && !current && !legacy) return
-    desk.admin.forget(current,store.db)
-    desk.admin.forget(legacy,store.db)
+    await desk.admin.forget(current,store.db)
+    await desk.admin.forget(legacy,store.db)
     const flags=`HttpOnly; SameSite=Strict${secure?'; Secure':''}`
     const headers=[`ticket_desk=${token}; Max-Age=${token?deviceLifetime:0}; ${flags}`]
     if (legacy) headers.push(`ticket_menu=; Max-Age=0; ${flags}`)
@@ -66,7 +64,7 @@ function deskDevice(req:IncomingMessage, res:ServerResponse) {
     if (!menu && !hostToken) return 0
     if (!desk.api || !hostToken) throw new HttpError(401,'auth')
     const actor = await desk.api.verify(hostToken,req)
-    customerSession(store.db,hostToken,actor.id).check()
+    await customerSession(store.db,hostToken,actor.id).check()
     return actor.id
   }
   return {value,hostToken,sameOrigin,replace,hostUser,hasCookie:!!(current || legacy),menu}
@@ -94,7 +92,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
   const get = req.method === 'GET'
   const post = req.method === 'POST'
   if (get && path === '/healthz') {
-    store.db.prepare('SELECT id FROM tickets LIMIT 1').get()
+    await store.db.prepare('SELECT id FROM tickets LIMIT 1').get()
     return json(res, { ok: true })
   }
   if (!path.startsWith('/api/') && get) return sendPage(res, path, auth)
@@ -104,7 +102,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
   if (!token && (auth.role === 'admin' ? !loginRequest && !restoreRequest : !auth.preview)) throw new HttpError(401,'auth')
   if (req.headers['x-ticket-request'] !== '1') throw new HttpError(403, 'forbidden')
   const device = auth.role==='admin' ? deskDevice(req,res) : undefined
-  const verifyDesk = () => {
+  const verifyDesk = async () => {
     if (auth.role!=='admin') throw new HttpError(403,'forbidden')
     if (token.startsWith('device.') && device?.menu && !device.hostToken) throw new HttpError(401,'auth')
     return auth.admin.verify(token,store.db,device?.value,device?.hostToken)
@@ -114,7 +112,7 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
     if (!device.value) return json(res,{key:''})
     try {
       const uid = await device.hostUser(auth,store)
-      const key = auth.admin.restore(device.value,store.db,uid,device.hostToken)
+      const key = await auth.admin.restore(device.value,store.db,uid,device.hostToken)
       return json(res,{key})
     } catch (e) {
       if (!(e instanceof HttpError && e.status===401)) throw e
@@ -127,103 +125,84 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
     const login = String(req.headers['x-ticket-login'] || '').trim().toLowerCase()
     check(/^[a-z0-9_.@-]{2,48}$/.test(login))
     const password = (await readBody(req, 1024)).toString('utf8')
-    const key = await auth.admin.login(password, ip, login, store.db).catch(e => {
+    const key = await auth.admin.login(password, ip, login, store.db).catch(async e => {
       if (e instanceof HttpError && e.status === 401) {
-        store.db.prepare('INSERT INTO audit(operator,event,target,detail,time) VALUES(?,?,?,?,?)')
+        await store.db.prepare('INSERT INTO audit(operator,event,target,detail,time) VALUES(?,?,?,?,?)')
           .run('未认证', '登录失败', login, '', Date.now())
       }
       throw e
     })
     try {
       const uid = remember ? await device.hostUser(auth,store) : 0
-      const staff = auth.admin.verify(key,store.db)
-      const saved = remember ? auth.admin.remember(key,store.db,uid,device.hostToken) : null
-      device.replace(auth,store,saved?.cookie)
-      store.ops.audit(staff,'登录',login,remember?'保持登录 30 天':'')
+      const staff = await auth.admin.verify(key,store.db)
+      const saved = remember ? await auth.admin.remember(key,store.db,uid,device.hostToken) : null
+      await device.replace(auth,store,saved?.cookie)
+      await store.ops.audit(staff,'登录',login,remember?'保持登录 30 天':'')
       return json(res,{key:saved?.key || key})
     } catch (e) { auth.admin.logout(key); throw e }
   }
-  const actor = auth.role === 'admin' ? verifyDesk() : await auth.api.verify(token,req)
+  const actor = auth.role === 'admin' ? await verifyDesk() : await auth.api.verify(token,req)
   if (actor.role !== auth.role) throw new HttpError(403,'forbidden')
   const hint = req.headers['x-ticket-expected-user']
   if (auth.role === 'client' && hint !== undefined && hint !== String(actor.id)) throw new HttpError(401,'accountMismatch')
   const session = auth.role === 'client' && !auth.preview ? customerSession(store.db,token,actor.id) : null
   if (post && path === '/api/logout' && session) {
-    session.revoke()
+    await session.revoke()
     return json(res,{ok:true})
   }
-  session?.check()
+  await session?.check()
   if (get && path==='/api/session' && actor.role==='client') return json(res,{id:actor.id})
   if (post && path === '/api/logout' && auth.role === 'admin') {
     auth.admin.logout(token)
     if (device?.value && token.startsWith('device.')) {
-      device.replace(auth,store)
+      await device.replace(auth,store)
     }
-    store.ops.audit(actor, '退出', '后台')
+    await store.ops.audit(actor, '退出', '后台')
     return json(res, { ok: true })
   }
-  if (get && path==='/api/notices') return json(res,store.notifications.feed(actor,url.searchParams.get('after')))
+  if (get && path==='/api/notices') return json(res,await store.notifications.feed(actor,url.searchParams.get('after')))
   if (path.startsWith('/api/desk/')) {
     if (auth.role !== 'admin') throw new HttpError(403,'forbidden')
     const op = path.slice('/api/desk/'.length)
     if (get && op === 'session') return json(res, { ok: true })
     if (op==='update') {
       updateAdmin(actor)
-      if (get) return json(res,updateStatus(store.db))
+      if (get) return json(res,await updateStatus(store.db))
       if (!post) throw new HttpError(405,'invalid')
       device!.sameOrigin()
       const data=await readObject(req)
-      check(Object.keys(data).every(key=>key==='action' || (data.action==='install' && ['target','password'].includes(key))))
-      updateAdmin(verifyDesk())
-      if (data.action==='install') {
-        check(typeof data.password==='string' && data.password.length>0 && data.password.length<=1024)
-        const temporary=await auth.admin.login(data.password,ip,'admin',store.db).catch(e=>{
-          store.ops.audit(actor,'更新身份验证失败','系统更新')
-          if (e instanceof HttpError && e.status===401) throw new HttpError(403,'password')
-          throw e
-        })
-        auth.admin.logout(temporary)
-      }
-      return json(res,store.transaction(()=>queueUpdate(store.ops,verifyDesk(),data.action,data.target)),202)
+      check(Object.keys(data).every(key=>key==='action' || (data.action==='install' && key==='target')))
+      updateAdmin(await verifyDesk())
+      return json(res,await store.transaction(async()=>queueUpdate(store.ops,await verifyDesk(),data.action,data.target)),202)
     }
-    if (op === 'entry' && auth.entry) {
-      permit(actor,true)
-      if (get) return json(res,{ path:auth.entry.path })
-      if (post) {
-        const data = await readObject(req)
-        const next = auth.entry.update(verifyDesk(),data,store.ops)
-        auth.admin.revokeAll()
-        device?.replace(auth,store)
-        return json(res,next)
-      }
-    }
-    if (get && op === 'context') return json(res, store.ops.context(actor))
-    if (get && op === 'rules') return json(res,store.governance.list(actor,url.searchParams))
-    if (get && op === 'mail') return json(res,store.notifications.state(actor))
-    if (get && op === 'report') return json(res, report(store.db, url.searchParams))
+    if (get && op === 'context') return json(res, await store.ops.context(actor))
+    if (get && op === 'rules') return json(res,await store.governance.list(actor,url.searchParams))
+    if (get && op === 'mail') return json(res,await store.notifications.state(actor))
+    if (get && op === 'report') return json(res, await report(store.db, url.searchParams))
     if (get && op === 'audit') {
       permit(actor,true)
       const q = (url.searchParams.get('q') || '').trim().slice(0,120)
       const page = Math.min(1000000, Math.max(1, parseInt(url.searchParams.get('page') || '') || 1))
-      const where = q ? ` FROM audit WHERE instr(lower(operator||' '||event||' '||target||' '||detail),lower(?))>0` : ' FROM audit'
+      const where = q ? ` FROM audit WHERE strpos(lower(operator||' '||event||' '||target||' '||detail),lower(?))>0` : ' FROM audit'
       const args=q?[q]:[]
-      const items = store.db.prepare('SELECT *'+where+' ORDER BY id DESC LIMIT ? OFFSET ?').all(...args, PAGE_SIZE, (page-1)*PAGE_SIZE)
-      const total = store.db.prepare('SELECT count(*) n'+where).get(...args)!.n
+      const items = await store.db.prepare('SELECT *'+where+' ORDER BY id DESC LIMIT ? OFFSET ?').all(...args, PAGE_SIZE, (page-1)*PAGE_SIZE)
+      const total = (await store.db.prepare('SELECT count(*) n'+where).get(...args))!.n
       return json(res, { items, total })
     }
     if (post) {
       const data = await readObject(req)
+      if (op==='mail' && data.smtp!==undefined) device!.sameOrigin()
       const hash = op === 'member' ? await memberHash(actor,data) : null
-      verifyDesk()
-      if (op === 'batch') store.batch(actor,data)
-      else store.configure(actor,op,data,hash)
+      await verifyDesk()
+      if (op === 'batch') await store.batch(actor,data)
+      else await store.configure(actor,op,data,hash)
       return json(res,{ ok: true })
     }
     throw new HttpError(404,'notFound')
   }
   if (path === '/api/tickets') {
     if (get) {
-      const tag = url.searchParams.get('export') !== '1' ? listTag(store,[actor,ip],url.search) : null
+      const tag = url.searchParams.get('export') !== '1' ? await listTag(store,[actor,ip],url.search) : null
       const previous = req.headers['if-none-match']
       if (tag && previous) {
         const until = Number(/^"(\d+)\./.exec(previous)?.[1])
@@ -232,16 +211,16 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
           return res.end()
         }
       }
-      const list = store.list(actor, url.searchParams, ip)
+      const list = await store.list(actor, url.searchParams, ip)
       if (tag) res.setHeader('ETag',tag(list.nextDeadline ?? 0))
-      if (actor.role === 'admin' && url.searchParams.get('export') === '1') store.ops.audit(actor, '导出工单', `${list.total} 条`)
+      if (actor.role === 'admin' && url.searchParams.get('export') === '1') await store.ops.audit(actor, '导出工单', `${list.total} 条`)
       return json(res, list)
     }
     if (post && actor.role === 'client') {
       const input = await ticketInput(await readForm(req))
-      session?.check()
-      const id = store.create(actor,input,Date.now(),ip)
-      return json(res, store.detail(actor, id), 201)
+      await session?.check()
+      const id = await store.create(actor,input,Date.now(),ip)
+      return json(res, await store.detail(actor, id), 201)
     }
   }
   const match = /^\/api\/tickets\/(\d{8}-[A-Z0-9]{6})(?:\/(reply|close|reopen|process|preferences|files\/\d+))?$/.exec(path)
@@ -250,17 +229,17 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
   const recent = url.searchParams.get('recent') === '1'
   if (get && !action) {
     const before = recent && url.searchParams.has('before') ? Number(url.searchParams.get('before')) : undefined
-    return json(res, store.detail(actor,id,recent,before))
+    return json(res, await store.detail(actor,id,recent,before))
   }
   if (post && action === 'preferences') {
     const preferences = await readObject(req)
-    session?.check()
-    store.preference(actor,id,preferences)
+    await session?.check()
+    await store.preference(actor,id,preferences)
     return json(res,{ ok:true })
   }
   if (get && action.startsWith('files/')) {
-    const file = store.file(actor, id, Number(action.slice(6)))
-    if (actor.role === 'admin') store.ops.audit(actor,'下载附件',id,file.name)
+    const file = await store.file(actor, id, Number(action.slice(6)))
+    if (actor.role === 'admin') await store.ops.audit(actor,'下载附件',id,file.name)
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replaceAll("'", '%27')}`,
@@ -279,15 +258,15 @@ async function handle(store: Store, auth: Auth, req: IncomingMessage, res: Serve
     }
   }
   const reply = action === 'reply' ? await replyInput(await readForm(req)) : undefined
-  if (auth.role === 'admin') verifyDesk()
-  session?.check()
-  store.change(actor,id,action,reply,Date.now(),version,ip)
-  return json(res, store.detail(actor, id, recent))
+  if (auth.role === 'admin') await verifyDesk()
+  await session?.check()
+  await store.change(actor,id,action,reply,Date.now(),version,ip)
+  return json(res, await store.detail(actor, id, recent))
 }
 
 export function unifiedServer(store: Store, api: Client['api'], admin: AdminAuth, proxy = '', preview = false) {
   return makeServer(store,{ role:'app',proxy,client:{role:'client',api,preview,menuOnly:!preview},
-    desk:{role:'admin',admin,api,entry:new Entry(store.db)} })
+    desk:{role:'admin',admin,api} })
 }
 
 export function makeServer(store: Store, app: Auth | App) {
@@ -301,7 +280,7 @@ export function makeServer(store: Store, app: Auth | App) {
       const sameOriginFrame = req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin'
       let auth: Auth
       if (app.role === 'app') {
-        const base = app.desk.entry.path
+        const base = app.desk.admin.path
         // The proxy drops menu query strings. Never treat URL flags or a token
         // as proof that a top-level browser navigation came from the menu.
         if (app.client.menuOnly && (url.pathname === mount || url.pathname === mount.slice(0,-1))) {

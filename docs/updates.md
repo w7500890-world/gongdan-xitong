@@ -37,11 +37,11 @@ sudo journalctl -u tickets-updater.service -n 50 --no-pager
 
 ### 执行安装
 
-内建 `admin` 登录 → 系统设置 → 系统更新 → 检查更新。核对当前与远端 SHA、评审记录和变更说明，选择维护时间，再点击「立即更新」并输入工单管理密码。检查结果在 15 分钟内有效。远端发生变化必须重新检查。检查和安装都写入操作日志。普通管理员、客服和客户不能安装。
+内建 `TICKETS_ADMIN` 登录 → 系统设置 → 系统更新 → 检查更新。核对当前与远端 SHA、评审记录和变更说明，选择维护时间，点击「立即更新」并确认，无需重新输入密码。检查结果在 15 分钟内有效。远端发生变化必须重新检查。检查和安装都写入操作日志。普通管理员、客服和客户不能安装。
 
 - 程序只从固定 `main` 取回提交，验证当前运行提交是其祖先。未标记的初始镜像以宿主机 HEAD 为基准，首次可将相同源码重建为带版本的镜像。当前提交必须保留在本地 Git 对象库，勿在未核对运行版本前执行垃圾回收。
 - 构建使用指定提交的 `git archive`，不覆盖本地工作树。更新不会自动修改宿主机脚本、编排、Nginx 或配置。构建边界文件变化（Dockerfile、.dockerignore、.gitattributes、两份生产编排、更新程序）会拒绝自动安装，需人工评审并按下文手动升级。更新流程不等同于提交签名校验，不能给不受信任的人主分支写权限。
-- 运行 `npm ci --ignore-scripts`、类型检查及生产构建、`npm audit --audit-level=high` 和服务端测试。高危或严重依赖问题、审计不可用、测试或备份失败时停止安装。通过后保留旧镜像标签 `项目名-tickets:rollback-任务UUID`，数据库快照保存至 `.data/backups/任务UUID.sqlite`。请另行加密备份至独立存储并监测磁盘占用。
+- 运行 `npm ci --ignore-scripts`、类型检查及生产构建、`npm audit --audit-level=high` 和服务端测试。高危或严重依赖问题、审计不可用、测试、备份或归档读取失败时停止安装。通过后保留旧镜像标签 `项目名-tickets:rollback-任务UUID`，PostgreSQL 快照保存至 `.data/backups/任务UUID.dump`。请另行加密备份至独立存储并监测磁盘占用。数据库初始化 SQL 变更也需要人工审核。
 - 只替换 `tickets`，短暂 502 或重新登录属于可能情况。重新登录后检查版本、任务、操作日志与菜单。新容器未通过健康检查或版本不符会尝试切回旧镜像；不会自动还原数据库。数据库不兼容或回滚失败时需人工介入。若工单容器完全不可用，后台无法上报故障，以宿主机日志为准。
 - 等待领取超过 60 秒或执行阶段超过 30 分钟视为过期。再次操作前先确认没有其他构建或切换仍在运行。应用更新只涵盖工单系统；维护主站、PostgreSQL 和 Redis 需按其自身升级要求进行。
 
@@ -57,31 +57,34 @@ dc ps
 docker inspect --format '{{range .Mounts}}{{println .Destination .Name}}{{end}}' "$(dc ps -q tickets)"
 ```
 
-SQLite WAL 必须使用一致性备份，不能只复制正在写入的主文件。备份含工单、附件、员工账号、审计与设备记录。需要另外保护 `.env` 或 `.data/production.env`、代理配置与证书；完整编排还需另备主站数据卷、PostgreSQL 和 Redis。不要在同一机器上把快照当作唯一备份。
+`tickets-postgres` 独立于主站和文档。PostgreSQL 逻辑备份含工单、消息、附件、员工账号、审计、加密的 SMTP 配置与设备记录。需另外保护 `.env` 或 `.data/production.env`（尤其 `SMTP_SECRET_KEY`）、代理配置与证书；完整编排还需另备主站数据卷、主站 PostgreSQL 和 Redis。不要在同一机器上把快照当作唯一备份。
 
 ```bash
 set -eu
 umask 077
 mkdir -p .data/backups
-SNAP=".data/backups/tickets-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
-dc exec -T tickets node server/maintenance.ts backup > "$SNAP.partial"
-test -s "$SNAP.partial"
+SNAP=".data/backups/tickets-$(date -u +%Y%m%dT%H%M%SZ).dump"
+dc exec -T tickets-postgres pg_dump -U tickets_app -d tickets -Fc > "$SNAP.partial"
+dc exec -T tickets-postgres pg_restore --file=/dev/null < "$SNAP.partial"
 mv -n "$SNAP.partial" "$SNAP"
 sha256sum "$SNAP" > "$SNAP.sha256"
 sha256sum -c "$SNAP.sha256"
 ```
 
-在独立的新卷验证恢复。这里使用当前工单镜像，不启动监听、不读取生产配置、不连接外网。`restore` 会拒绝写入已有数据库的卷，并进行完整性、外键和表结构检查。
+在另一台隔离机器使用相同编排和独立的新项目名，确保 `tickets-pg` 为空。只启动数据库（自动创建应用角色），不要启动 Web 或邮件服务。将 `SNAP` 指向已核验的备份。
 
 ```bash
-IMAGE=$(docker inspect --format '{{.Image}}' "$(dc ps -q tickets)")
-RECOVERY=tickets-restore-$(date -u +%Y%m%dT%H%M%SZ)
-docker volume create "$RECOVERY"
-docker run --rm --network none -i -v "$RECOVERY:/data" --entrypoint node "$IMAGE" server/maintenance.ts restore < "$SNAP"
-docker run --rm --network none -v "$RECOVERY:/data" --entrypoint node "$IMAGE" --input-type=module -e "import {DatabaseSync} from 'node:sqlite'; const db=new DatabaseSync('/data/tickets.sqlite',{readOnly:true}); console.log(db.prepare('SELECT count(*) tickets,(SELECT count(*) FROM messages) messages,(SELECT count(*) FROM files) attachments FROM tickets').get()); db.close()"
+dc up -d --wait tickets-postgres
+dc exec -T tickets-postgres pg_restore --exit-on-error --single-transaction --no-owner -U tickets_app -d tickets < "$SNAP"
+dc exec -T tickets-postgres psql -U tickets_app -d tickets -v ON_ERROR_STOP=1 <<'SQL'
+SELECT count(*) tickets,(SELECT count(*) FROM messages) messages,(SELECT count(*) FROM files) attachments FROM tickets;
+DELETE FROM desk_devices;
+UPDATE app_update SET job='',phase='idle',latest='',at=0;
+SELECT status,count(*) FROM mail_jobs GROUP BY status;
+SQL
 ```
 
-正式恢复需先停止更新程序、隔离流量、暂停写入并备份现状，核实备份时间、潜在增量损失和原 Sub2API 用户库。将对应卷的定义改成 `external: true` 与 `name: 恢复卷实际名称`（单服务为 `tickets-data`，完整编排为 `tickets`），核实 `dc config --quiet` 后只重建工单服务，确认实际挂载和数据完整，旧卷保留。检查恢复的权限、会话、通知队列及待执行任务；必要时轮换管理密码。恢复完成再切流，禁止两套实例同时接单。
+正式恢复前停止代理、隔离流量、暂停写入并备份现状，核实备份时间、潜在增量损失和原 Sub2API 用户库。切换到已验证的新 `tickets-pg` 卷前核对数据库角色、口令、SMTP 密钥和待发队列，防止重发邮件；保留旧卷。全量恢复后还要核对主站已撤销会话，必要时要求主站用户重新登录。确认权限和挂载后再切流，禁止两套实例同时接单。1.11 之前的旧版本回退必须恢复对应的 SQLite 快照和旧编排，不支持直接读新库。
 
 ## 手动升级及回滚
 

@@ -143,7 +143,7 @@ const errors = computed<Record<string, string>>(() => ({
   sensitive: t('检测到疑似密钥或登录凭据，请先脱敏。','Possible credentials detected. Redact them first.'),
   sensitiveFile: t('附件可能含有密钥或登录凭据，请脱敏后重新选择。','Attachment may contain credentials. Redact and attach it again.'),
   limit: t('未关闭工单数量已达上限，请先关闭一张。', 'Active ticket limit reached. Close a ticket first.'),
-  entryInvalid: '请输入 3 至 48 位小写字母、数字、短横线或下划线，以字母开头，不能使用保留路径。',
+  smtpInvalid: '请检查 SMTP 域名、端口、发件人和授权码。变更连接信息后需重新填写授权码。',
   restricted: t('此操作暂不可用，请联系管理员。','This action is restricted. Contact your administrator.'),
   daily: t('今日新建额度已用完，北京时间零点重置。','Daily limit reached. Resets at midnight UTC+8.'),
   cooldown: t('距上次新建工单时间过短，请稍后再试。','Wait a moment before creating another ticket.'),

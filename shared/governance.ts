@@ -21,7 +21,11 @@ export interface Allowance {
 export const events = { created:'新建工单', followup:'客户追问', reopened:'客户重开', overdue:'响应超时', answered:'客服回复', closed:'客服关闭' } as const
 export type EventKey = keyof typeof events
 export interface MailSettings { enabled:boolean; recipients:string[]; events:EventKey[] }
+export interface SmtpSettings {
+  host:string; port:number; secure:boolean; user:string; from:string
+}
 export interface MailState extends MailSettings {
+  smtp?:SmtpSettings & {hasPassword:boolean;source:'environment'|'database'|'none'}
   configured:boolean; pending:number; failed:number
   items:{ id:number; event:EventKey|'test'; ticket:string; recipient:string; status:string; attempts:number; created:number; error:string }[]
 }

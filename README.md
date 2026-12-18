@@ -1,13 +1,15 @@
 # 工单系统
 
-面向 Sub2API 的同域工单服务。一个 `tickets` 容器提供客户端、独立登录的后台和 HTTP API，不用给管理端另外开放端口。Vue 3、Element Plus、Node.js 和 SQLite WAL，适合单机部署。
+面向 Sub2API 的同域工单服务。Vue 3、Element Plus、Node.js。一个 `tickets` 应用容器提供客户端、独立登录的后台和 HTTP API；`tickets-postgres` 单独保存工单、消息、附件和管理数据，不与主站或文档共用数据库，也不发布数据库端口。
+
+**1.11 升级提示**：旧版须先停写和备份，再按[迁移步骤](docs/operations.md#从旧版迁移)手动更新编排、环境变量及更新代理。不要用旧版代理跨越这次数据库变更。
 
 **[部署与维护手册](docs/operations.md)** · **[系统更新与回滚](docs/updates.md)** · **[安全说明](SECURITY.md)**
 
 | 入口 | 默认地址 | 认证方式 |
 | --- | --- | --- |
 | 工单支持 | `/tickets/` | 仅允许同源 Sub2API 自定义菜单 iframe，服务端通过 `/api/v1/auth/me` 核验用户令牌 |
-| 工单管理 | `/tickets/admin/` | 独立员工账号，路径可在后台调整 |
+| 工单管理 | `/tickets/<TICKETS_ADMIN_PATH>/` | 独立员工账号，路径只在部署环境中设置 |
 | 健康检查 | `/tickets/healthz` | 仅检查服务与数据库，不返回业务数据 |
 
 ## 快速部署
@@ -18,12 +20,10 @@
 umask 077
 git clone https://github.com/w7500890-world/gongdan-xitong.git
 cd gongdan-xitong
-cp -n .env.example .env
-chmod 600 .env
-openssl rand -hex 32
+npm run setup  # Node.js 24.12+，不覆盖已有 .env
 ```
 
-将生成的随机密码填入 `.env` 的 `ADMIN_PASSWORD`，把 `SUB2API_API_BASE` 设为容器可达的可信地址，例如 `https://api.example.com/api/v1`。不要将令牌写入菜单或 Git URL。
+在 `.env` 中把 `SUB2API_API_BASE` 设为容器可达的可信地址，例如 `https://api.example.com/api/v1`。首次初始化已生成随机入口、账号、密码、数据库凭据及 SMTP 加密密钥。单独加密备份此文件，勿提交到仓库。
 
 ```bash
 docker compose config --quiet
@@ -31,7 +31,7 @@ TICKETS_REVISION=$(git rev-parse HEAD) docker compose up -d --build --wait ticke
 curl -fsS http://127.0.0.1:8787/tickets/healthz
 ```
 
-按[手册](docs/operations.md)将 [Nginx 片段](deploy/sub2api-tickets.conf) 引入 **Sub2API 所在的 HTTPS server**，配置注销镜像，再把用户菜单指向 `https://api.example.com/tickets/`。内建账号 `admin` 的初始密码就是自己的 `ADMIN_PASSWORD`，仓库不提供通用密码。
+按[手册](docs/operations.md)将 [Nginx 片段](deploy/sub2api-tickets.conf) 引入 **Sub2API 所在的 HTTPS server**，配置注销镜像，再把用户菜单指向 `https://api.example.com/tickets/`。使用 `.env` 内的 `TICKETS_ADMIN` 和 `ADMIN_PASSWORD` 登录。只有内建管理员能配置 SMTP 及执行系统更新。登录后按权限操作，安装仍需确认，不重复索取密码。
 
 正式客户端不提供独立页面。请在 Sub2API 自定义菜单中隐藏「在新窗口打开」按钮。用浏览器直访 `/tickets/` 或复制带参数的菜单地址到新窗口，预期返回 `403`。管理员仍能直接打开后台登录；监控探针使用 `/tickets/healthz`。
 
@@ -54,7 +54,7 @@ curl -fsS http://127.0.0.1:8787/tickets/healthz
 
 在可信设备勾选「记住密码」后，同一浏览器、同一主站和同一 Sub2API 账号可以在管理菜单、独立后台和新窗口之间保持登录 30 天。只保存随机 HttpOnly 设备凭证，不保存明文密码。任一入口退出即撤销当前设备。首次登录时没有主站身份的独立设备只用于直链，不会自动授权给后来登录的主站账号。详见[部署与排查](docs/operations.md)。
 
-第一次使用 `admin` 登录，通过「团队与权限」为每位员工创建独立账号。登录名不可更改；密码 16 至 128 位，数据库只保存员工密码的加盐 scrypt 哈希。编辑账号后旧会话失效，停用前需移交该成员未关闭的工单，并解除自动分派规则。已取消的旧角色显示为「待分配」，管理员需重新选择角色并启用后才能登录。管理员不能在界面中修改自己或内建账号。内建密码通过环境变量轮换并重建工单容器。
+第一次使用 `TICKETS_ADMIN` 登录，通过「团队与权限」为每位员工创建独立账号。登录名不可更改；密码 16 至 128 位，数据库只保存员工密码的加盐 scrypt 哈希。编辑账号后旧会话失效，停用前需移交该成员未关闭的工单，并解除自动分派规则。已取消的旧角色显示为「待分配」，管理员需重新选择角色并启用后才能登录。管理员不能在界面中修改自己或内建账号。内建密码通过环境变量轮换并重建工单容器。
 
 | 角色 | 操作范围 |
 | --- | --- |
@@ -81,4 +81,4 @@ npm audit --audit-level=high
 
 浏览器测试使用 Chrome，可通过 `BROWSER_CHANNEL=msedge` 切换。`npm run bench` 仅用于观察本机测试数据库性能。`node tests/stack.live.ts` 是单独的真实编排联调，需要本机 `.data/production.env` 和专用测试账号，勿对外部生产站点执行。
 
-`npm run preview:up` 仅用于本机独立预览，地址 `http://127.0.0.1:8797/tickets/` 和 `http://127.0.0.1:8797/tickets/admin/`，随机密码保存在 `.data/preview-admin.password`。预览客户端使用模拟身份，不可接入公网。`npm run preview:stop` 停止预览。不要将预览数据卷或账号带入正式环境。
+`npm run preview:up` 仅用于本机独立预览，地址 `http://127.0.0.1:8797/tickets/` 和 `http://127.0.0.1:8797/tickets/admin/`，随机密码保存在 `.data/preview-admin.password`。预览账号为 `qa_owner`，数据仅驻留内存。预览客户端使用模拟身份，不可接入公网。`npm run preview:stop` 停止预览。不要将预览数据卷或账号带入正式环境。

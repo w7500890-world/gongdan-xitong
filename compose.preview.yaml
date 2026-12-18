@@ -6,8 +6,8 @@ x-preview: &preview
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  volumes:
-    - preview-data:/data
+  tmpfs:
+    - /data:uid=1000,gid=1000,mode=0700
 
 services:
   tickets:
@@ -25,6 +25,3 @@ services:
 secrets:
   preview_admin:
     file: ./.data/preview-admin.password
-
-volumes:
-  preview-data:

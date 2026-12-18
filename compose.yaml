@@ -1,7 +1,26 @@
 name: sub2api-tickets
 
 services:
+  tickets-postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tickets
+      POSTGRES_PASSWORD: ${TICKETS_PG_ROOT_PASSWORD:?}
+      APP_PASSWORD: ${TICKETS_PG_PASSWORD:?}
+    volumes:
+      - tickets-pg:/var/lib/postgresql
+      - ./deploy/init-postgres.sql:/docker-entrypoint-initdb.d/10-app.sql:ro
+    networks: [tickets-db]
+    healthcheck:
+      test: [CMD-SHELL, 'PGPASSWORD="$$APP_PASSWORD" psql -h 127.0.0.1 -U tickets_app -d tickets -c "SELECT 1" >/dev/null']
+      interval: 5s
+      timeout: 4s
+      retries: 20
   tickets:
+    depends_on:
+      tickets-postgres: {condition: service_healthy}
+    networks: [default, tickets-db]
     build:
       context: .
       args:
@@ -16,6 +35,13 @@ services:
       SUB2API_API_BASE: ${SUB2API_API_BASE:?Set SUB2API_API_BASE in .env}
       CLIENT_TRUSTED_PROXY: ${CLIENT_TRUSTED_PROXY:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      TICKETS_ADMIN: ${TICKETS_ADMIN:?}
+      TICKETS_ADMIN_PATH: ${TICKETS_ADMIN_PATH:?}
+      PGHOST: tickets-postgres
+      PGDATABASE: tickets
+      PGUSER: tickets_app
+      PGPASSWORD: ${TICKETS_PG_PASSWORD:?}
+      SMTP_SECRET_KEY: ${SMTP_SECRET_KEY:?}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-465}
       SMTP_USER: ${SMTP_USER:-}
@@ -24,5 +50,9 @@ services:
     ports:
       - "${CLIENT_BIND:-127.0.0.1}:${CLIENT_PORT:-8787}:8080"
 
+networks:
+  tickets-db: {internal: true}
+
 volumes:
+  tickets-pg:
   tickets-data:

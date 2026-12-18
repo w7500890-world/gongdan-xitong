@@ -8,4 +8,4 @@ export const stages = {
 } as const
 export type Stage = keyof typeof stages
 export const inProgress = (phase:Stage) => ['checking','fetching','queued','building','backup','switching'].includes(phase)
-export interface UpdateState { phase:Stage; current:string; latest:string; at:number; online:boolean }
+export interface UpdateState { phase:Stage; current:string; latest:string; version:string; at:number; online:boolean }

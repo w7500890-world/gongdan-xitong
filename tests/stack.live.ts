@@ -7,7 +7,7 @@ import { parseEnv } from 'node:util'
 import { chromium, type Page, type Response as BrowserResponse } from '@playwright/test'
 import { AdminAuth, Sub2Api } from '../server/auth.ts'
 import { unifiedServer } from '../server/http.ts'
-import { Store } from '../server/store.ts'
+import { testStore } from '../tests/database.ts'
 
 const env = parseEnv(readFileSync('.data/production.env', 'utf8'))
 const port = Number(env.SITE_PORT || 8787)
@@ -28,9 +28,9 @@ function call(url: string, token = '', body?: string | FormData, extra: Record<s
 
 // Exercise writes with a real Sub2API session, but never write test tickets to the live database.
 async function checkWrites(token:string, user:number) {
-  const store = new Store(':memory:')
+  const store = await testStore()
   const password = randomUUID()
-  const app = unifiedServer(store, new Sub2Api(base), new AdminAuth(password))
+  const app = unifiedServer(store, new Sub2Api(base), new AdminAuth(password,'qa_owner','admin'))
   try {
     app.listen(0,'127.0.0.1')
     await once(app,'listening')
@@ -52,7 +52,7 @@ async function checkWrites(token:string, user:number) {
     const file = `${client}/${ticket.id}/files/${ticket.messages[0].files[0].id}`
     assert.equal((await call(file,'invalid')).status,401)
     assert.equal(await (await call(file,token)).text(),'verified')
-    const { key } = await (await call(admin+'login','',password,{'x-ticket-login':'admin'})).json()
+    const { key } = await (await call(admin+'login','',password,{'x-ticket-login':'qa_owner'})).json()
     const reply = new FormData()
     reply.set('text','Confirmed')
     assert.equal((await call(admin+'tickets/'+ticket.id+'/reply',key,reply)).status,200)
@@ -63,7 +63,7 @@ async function checkWrites(token:string, user:number) {
   } finally {
     app.close()
     app.closeAllConnections()
-    store.db.close()
+    await store.db.close()
   }
 }
 
@@ -73,7 +73,8 @@ type Menu = { id:string; url:string; visibility:string }
 async function checkMenus(page:Page, items:Menu[], token:string, user:object, empty:boolean) {
   const find = (path:string,visibility:string) => items.find(item=>
     item.visibility===visibility && [site+path,site+path+'/'].includes(item.url) && /^[\w-]+$/.test(item.id))
-  const desk = find('/tickets/admin','admin')
+  const deskPath = '/tickets/'+env.TICKETS_ADMIN_PATH+'/'
+  const desk = find(deskPath.slice(0,-1),'admin')
   const client = find('/tickets','user')
   if (!desk && !client) return console.log('SKIP: no matching Sub2API ticket menus configured')
   await page.goto(site+'/login')
@@ -107,21 +108,21 @@ async function checkMenus(page:Page, items:Menu[], token:string, user:object, em
     await page.goto(site+'/custom/'+desk.id)
     const account = frame.getByLabel('登录账号')
     await account.waitFor()
-    assert.ok(page.frames()[1].url()===site+'/tickets/admin/')
+    assert.ok(page.frames()[1].url()===site+deskPath)
     assert.equal(await account.inputValue(),'')
     assert.equal(await frame.getByLabel('管理密码').inputValue(),'')
     await capture('admin')
     stage = 'Sub2API desk menu authenticated queue'
-    assert.ok(env.ADMIN_PASSWORD)
-    assert.ok(page.frames()[1].url()===site+'/tickets/admin/')
-    await account.fill('admin')
+    assert.ok(env.ADMIN_PASSWORD && env.TICKETS_ADMIN)
+    assert.ok(page.frames()[1].url()===site+deskPath)
+    await account.fill(env.TICKETS_ADMIN)
     await frame.getByLabel('管理密码').fill(env.ADMIN_PASSWORD)
     const remember=frame.getByRole('checkbox',{name:'记住密码'})
     assert.equal(await remember.isChecked(),false)
     await frame.getByText('记住密码',{exact:true}).click()
     assert.equal(await remember.isChecked(),true)
     const [queue] = await Promise.all([
-      page.waitForResponse(r=>new URL(r.url()).pathname==='/tickets/admin/api/tickets'),
+      page.waitForResponse(r=>new URL(r.url()).pathname===deskPath+'api/tickets'),
       frame.getByText('登录后台').click(),
     ])
     assert.equal(queue.status(),200)
@@ -136,7 +137,7 @@ async function checkMenus(page:Page, items:Menu[], token:string, user:object, em
       await page.locator('iframe').screenshot({path:'.data/live-menu-desk.png',mask:[frame.locator('.profile')],maskColor:'#f5f7fa'})
     }
     const [logout] = await Promise.all([
-      page.waitForResponse(site+'/tickets/admin/api/logout'),
+      page.waitForResponse(site+deskPath+'api/logout'),
       frame.getByLabel('退出登录').click(),
     ])
     assert.equal(logout.status(),200)

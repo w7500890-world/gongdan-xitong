@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { ElAlert, ElButton, ElDescriptions, ElDescriptionsItem, ElMessageBox, ElTag } from 'element-plus'
+import { ElAlert, ElButton, ElDescriptions, ElDescriptionsItem, ElTag } from 'element-plus'
+import { confirmAction } from './state.ts'
 import { Download, Refresh } from '@element-plus/icons-vue'
 import { api, dateTime, errorMessage } from '../shared/browser.ts'
 import { inProgress, repository, stages, type UpdateState } from '../shared/updates.ts'
@@ -32,11 +33,8 @@ async function request(install=false) {
   busy.value=true
   const target=state.value.latest
   try {
-    const body=install?{action:'install',target,password:(await ElMessageBox.prompt(
-      `将安装 ${target.slice(0,12)}。服务可能短暂中断，请输入管理密码确认。`,'确认更新',{
-        inputType:'password',inputPlaceholder:'管理密码',inputValidator:value=>!!value || '请输入管理密码',
-        confirmButtonText:'确认更新',cancelButtonText:'取消',closeOnClickModal:false,
-      })).value}:{action:'check'}
+    if (install && !await confirmAction('确认更新',`将安装 ${target.slice(0,12)}。服务会短暂重启。`,false,'确认更新')) return
+    const body=install?{action:'install',target}:{action:'check'}
     if (disposed) return
     state.value=await api<UpdateState>('desk/update',JSON.stringify(body))
     if (disposed) return
@@ -53,8 +51,9 @@ onUnmounted(()=>{ disposed=true; generation++; clearTimeout(timer) })
     <template v-if="state">
       <ElDescriptions :column="1" border label-width="100px">
         <ElDescriptionsItem label="更新来源">{{ repository.split('/').slice(-2).join('/').replace('.git','') }} · main</ElDescriptionsItem>
-        <ElDescriptionsItem label="运行版本"><code :title="state.current">{{ state.current.slice(0,12) || '未标记' }}</code></ElDescriptionsItem>
-        <ElDescriptionsItem label="远端版本"><code :title="state.latest">{{ state.latest.slice(0,12) || '未获取' }}</code></ElDescriptionsItem>
+        <ElDescriptionsItem label="当前版本">{{ state.version || '未标记' }}</ElDescriptionsItem>
+        <ElDescriptionsItem label="当前提交"><code :title="state.current">{{ state.current.slice(0,12) || '未标记' }}</code></ElDescriptionsItem>
+        <ElDescriptionsItem label="目标提交"><code :title="state.latest">{{ state.latest.slice(0,12) || '未获取' }}</code></ElDescriptionsItem>
         <ElDescriptionsItem label="任务状态"><ElTag :type="failed?'danger':active?'warning':'info'">{{ stages[state.phase] }}</ElTag> {{ state.at ? dateTime(state.at) : '' }}</ElDescriptionsItem>
       </ElDescriptions>
       <ElAlert v-if="!state.online && !active" title="宿主机更新服务未连接" show-icon type="warning" :closable="false" />

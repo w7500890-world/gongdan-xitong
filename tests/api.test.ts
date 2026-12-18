@@ -3,15 +3,14 @@ import assert from 'node:assert/strict'
 import { fixture } from './fixture.ts'
 import type { Conversation } from '../shared/tickets.ts'
 import type { Context, DeskDetail, DeskPage, Report } from '../shared/desk.ts'
-import { Store } from '../server/store.ts'
+import { testStore } from './database.ts'
 import { Operations } from '../server/operations.ts'
 import { advanceUpdate, claimUpdate, queueUpdate, updateStatus } from '../server/updates.ts'
-import { Entry } from '../server/entry.ts'
+import { deskPath } from '../server/entry.ts'
 import { AdminAuth, support } from '../server/auth.ts'
 import { report } from '../server/reports.ts'
 import { makeServer } from '../server/http.ts'
 import { redact, sensitive } from '../shared/privacy.ts'
-import { Notifications } from '../server/notifications.ts'
 import { normalizeIP, sourceIP } from '../server/auth.ts'
 import { defaultLimits } from '../shared/governance.ts'
 import type { IncomingMessage } from 'node:http'
@@ -23,7 +22,7 @@ function send(host: string, route: string, key: string, body?: string | FormData
   })
 }
 
-async function login(host: string, password: string, name = 'admin') {
+async function login(host: string, password: string, name = 'qa_owner') {
   const response = await send(host,'login','',password,{ 'x-ticket-login': name })
   assert.equal(response.status, 200)
   return (await response.json()).key as string
@@ -39,7 +38,7 @@ function form(title = '调用 429', file = false) {
   return data
 }
 
-test('updates reject non-owner access, cross-origin requests, untrusted arguments and wrong passwords',async t=>{
+test('updates reject non-owner access, cross-origin requests, untrusted arguments and unnecessary password fields',async t=>{
   const f=await fixture(true)
   t.after(f.close)
   const key=await login(f.adminURL,f.password)
@@ -50,62 +49,62 @@ test('updates reject non-owner access, cross-origin requests, untrusted argument
   assert.equal((await send(f.clientURL,route,'alice')).status,403)
   assert.equal((await post({action:'check'},'https://third-party.example')).status,403)
   assert.equal((await post({action:'check',repo:'other'})).status,400)
-  assert.equal((await post({action:'install',target:'a'.repeat(40),password:'incorrect'})).status,403)
-  assert.equal((await post({action:'install',target:'a'.repeat(40),password:f.password})).status,409)
+  assert.equal((await post({action:'install',target:'a'.repeat(40),password:'incorrect'})).status,400)
+  assert.equal((await post({action:'install',target:'a'.repeat(40)})).status,409)
   assert.equal((await send(f.adminURL,route,key)).status,200)
   const account={login:'other-manager',level:'manager',enabled:1,name:'管理员乙',password:'temporary-test-password'}
   assert.equal((await send(f.adminURL,'desk/member',key,JSON.stringify(account))).status,200)
   assert.equal((await send(f.adminURL,route,await login(f.adminURL,account.password,account.login))).status,403)
 })
-test('update tasks require a fresh reviewed SHA, can only be claimed once and enforce ordering',t=>{
-  const s=new Store(':memory:')
+test('update tasks require a fresh reviewed SHA, can only be claimed once and enforce ordering',async t=>{
+  const s=await testStore()
   t.after(()=>s.db.close())
   const target='b'.repeat(40)
   const check=()=>queueUpdate(s.ops,support,'check',undefined,true)
   const install=(sha=target)=>queueUpdate(s.ops,support,'install',sha,true)
-  assert.throws(()=>queueUpdate(s.ops,support,'check',undefined,false),/updateOffline/)
-  check()
-  assert.throws(check,/updateBusy/)
-  const first=claimUpdate(s.db)!
-  assert.equal(claimUpdate(s.db),null)
-  assert.throws(()=>advanceUpdate(s.db,first.job,'installed',target))
-  advanceUpdate(s.db,first.job,'ready',target)
-  assert.throws(()=>install('c'.repeat(40)),/updateStale/)
-  s.db.exec('UPDATE app_update SET at=0')
-  assert.throws(()=>install(),/updateStale/)
-  check()
-  advanceUpdate(s.db,claimUpdate(s.db)!.job,'ready',target)
-  install()
-  const job=claimUpdate(s.db)!.job
-  assert.throws(()=>advanceUpdate(s.db,first.job,'failed',''))
-  advanceUpdate(s.db,job,'backup',target)
-  advanceUpdate(s.db,job,'switching',target)
-  advanceUpdate(s.db,job,'rolledBack',target)
-  assert.equal(updateStatus(s.db).phase,'rolledBack')
-  assert.throws(()=>install(),/updateStale/)
+  await assert.rejects(()=>queueUpdate(s.ops,support,'check',undefined,false),/updateOffline/)
+  await check()
+  await assert.rejects(check,/updateBusy/)
+  const first=(await claimUpdate(s.db))!
+  assert.equal(await claimUpdate(s.db),null)
+  await assert.rejects(()=>advanceUpdate(s.db,first.job,'installed',target))
+  await advanceUpdate(s.db,first.job,'ready',target)
+  await assert.rejects(()=>install('c'.repeat(40)),/updateStale/)
+  await s.db.exec('UPDATE app_update SET at=0')
+  await assert.rejects(()=>install(),/updateStale/)
+  await check()
+  await advanceUpdate(s.db,(await claimUpdate(s.db))!.job,'ready',target)
+  await install()
+  const job=(await claimUpdate(s.db))!.job
+  await assert.rejects(()=>advanceUpdate(s.db,first.job,'failed',''))
+  await advanceUpdate(s.db,job,'backup',target)
+  await advanceUpdate(s.db,job,'switching',target)
+  await advanceUpdate(s.db,job,'rolledBack',target)
+  assert.equal((await updateStatus(s.db)).phase,'rolledBack')
+  await assert.rejects(()=>install(),/updateStale/)
 })
 
-test('report ranges use inclusive Beijing calendar days for tickets and operator activity',t=>{
-  const store = new Store(':memory:')
+test('report ranges use inclusive Beijing calendar days for tickets and operator activity',async t=>{
+  const store = await testStore()
   t.after(()=>store.db.close())
   const start=Date.parse('2024-02-29T00:00:00+08:00')
   const end=Date.parse('2024-03-01T00:00:00+08:00')
   const view=(query:string)=>report(store.db,new URLSearchParams(query),end+60000)
   for (const [i,time] of [start-1,start,end-1,end].entries()) {
-    const id=store.create({role:'client',id:i+1,name:'User',email:''},{title:'test',category:'api',priority:'normal',text:'test',files:[]},time)
-    store.change(support,id,'reply',{text:'ok',files:[]},time)
+    const id=await store.create({role:'client',id:i+1,name:'User',email:''},{title:'test',category:'api',priority:'normal',text:'test',files:[]},time)
+    await store.change(support,id,'reply',{text:'ok',files:[]},time)
   }
-  const today=view('days=1')
+  const today=await view('days=1')
   assert.equal(today.days.length,1)
   assert.equal(today.days[0].day,'2024-03-01')
   assert.equal(today.totals.total,1)
-  const custom=view('from=2024-02-29&to=2024-02-29')
+  const custom=await view('from=2024-02-29&to=2024-02-29')
   assert.equal(custom.totals.total,2)
   assert.equal(custom.agents[0].replies,2)
   assert.equal(custom.categories[0].total,2)
-  assert.deepEqual(view('from=2024-02-27&to=2024-02-29').days.map(d=>d.total),[2,1,0])
+  assert.deepEqual((await view('from=2024-02-27&to=2024-02-29')).days.map(d=>d.total),[2,1,0])
   for(const q of ['days=0','from=2024-02-29','from=2024-02-30&to=2024-03-01','from=2024-03-01&to=2024-02-29',
-    'from=2024-03-01&to=2024-03-02','from=2022-01-01&to=2024-01-01']) assert.throws(()=>view(q),/reportRange/)
+    'from=2024-03-01&to=2024-03-02','from=2022-01-01&to=2024-01-01']) await assert.rejects(()=>view(q),/reportRange/)
 })
 
 test('remembered device needs its cookie, the verified menu identity and a valid, unrevoked session',async t=>{
@@ -113,7 +112,7 @@ test('remembered device needs its cookie, the verified menu identity and a valid
   t.after(f.close)
   const a=f.adminURL
   const same={'sec-fetch-site':'same-origin'}
-  const request={...same,'x-ticket-remember':'1','x-ticket-login':'admin'}
+  const request={...same,'x-ticket-remember':'1','x-ticket-login':'qa_owner'}
   const login=await send(a,'login','',f.password,request)
   assert.equal(login.status,200)
   const {key}=await login.json()
@@ -151,7 +150,7 @@ test('one device works in both desk entry points, never without the original ver
   const frame={...same,'x-ticket-embedded':'1'}
   const restore=async (headers:Record<string,string>)=>(await (await send(a,'restore','','',headers)).json()).key
   for (const [from,to] of [[same,frame],[frame,same]]) {
-    const login=await send(a,'login','',f.password,{...from,'x-ticket-remember':'1','x-ticket-login':'admin'})
+    const login=await send(a,'login','',f.password,{...from,'x-ticket-remember':'1','x-ticket-login':'qa_owner'})
     assert.equal(login.status,200)
     const cookie=login.headers.get('set-cookie')!.split(';')[0]
     assert.match(cookie,/^ticket_desk=/)
@@ -174,38 +173,34 @@ test('one device works in both desk entry points, never without the original ver
 })
 
 test('device recovery survives service restarts but not expiry, staff edits, retired roles or password rotation',async t=>{
-  const store=new Store(':memory:')
+  const store=await testStore()
   t.after(()=>store.db.close())
   const db=store.db, password='test-admin-password'
-  const auth=new AdminAuth(password)
-  const restored=new AdminAuth(password)
-  const save=async()=>auth.remember(await auth.login(password,'local','admin',db),db,0,'')
+  const auth=new AdminAuth(password,'qa_owner','admin')
+  const restored=new AdminAuth(password,'qa_owner','admin')
+  const save=async()=>auth.remember(await auth.login(password,'local','qa_owner',db),db,0,'')
   const first=await save()
-  assert.equal(restored.restore(first.cookie,db,0,''),first.key)
-  assert.throws(()=>new AdminAuth(password+'1').restore(first.cookie,db,0,''),/auth/)
-  db.exec('UPDATE desk_devices SET expires=0')
-  assert.throws(()=>restored.verify(first.key,db,first.cookie),/auth/)
+  assert.equal(await restored.restore(first.cookie,db,0,''),first.key)
+  await assert.rejects(()=>new AdminAuth(password+'1','qa_owner','admin').restore(first.cookie,db,0,''),/auth/)
+  await db.exec('UPDATE desk_devices SET expires=0')
+  await assert.rejects(()=>restored.verify(first.key,db,first.cookie),/auth/)
   const second=await save()
-  new Entry(db).update(support,{current:'/tickets/admin/',slug:'other'},store.ops)
-  assert.throws(()=>restored.restore(second.cookie,db,0,''),/auth/)
-  db.exec("INSERT INTO staff(login,name,level,enabled,hash) VALUES('former','Test','viewer',1,'')")
-  const former=store.ops.context(support).members.find(m=>m.login==='former')!
+  await assert.rejects(()=>new AdminAuth(password,'qa_owner','other').restore(second.cookie,db,0,''),/auth/)
+  await db.exec("INSERT INTO staff(login,name,level,enabled,hash) VALUES('former','Test','viewer',1,'')")
+  const former=(await store.ops.context(support)).members.find(m=>m.login==='former')!
   assert.equal(former.enabled,0)
   assert.equal(former.level,'')
-  assert.throws(()=>store.ops.assignee(former.id))
+  await assert.rejects(()=>store.ops.assignee(former.id))
 })
 
-test('the admin default migrates untouched desk entries but preserves custom paths across restarts',t=>{
-  const store = new Store(':memory:')
-  t.after(()=>store.db.close())
-  store.db.exec(`CREATE TABLE desk_entry (id INTEGER PRIMARY KEY, slug TEXT NOT NULL) STRICT;
-    INSERT INTO desk_entry VALUES(1,'desk')`)
-  const entry = new Entry(store.db)
-  assert.equal(entry.path,'/tickets/admin/')
-  entry.update(support,{current:entry.path,slug:'operations'},store.ops)
-  assert.equal(new Entry(store.db).path,'/tickets/operations/')
-  entry.update(support,{current:entry.path,slug:'desk'},store.ops)
-  assert.equal(new Entry(store.db).path,'/tickets/desk/')
+test('only the configured route and owner are valid',async t=>{
+  const f=await fixture(true,'admin-qa-test')
+  t.after(f.close)
+  for(const slug of ['bad/path','../foo','%2f','api','assets',''])assert.throws(()=>deskPath(slug))
+  assert.equal((await fetch(f.clientURL+'/admin/')).status,404)
+  assert.equal((await send(f.adminURL,'login','',f.password,{'x-ticket-login':'admin'})).status,401)
+  const key=await login(f.adminURL,f.password)
+  assert.equal((await send(f.adminURL,'desk/context',key)).status,200)
 })
 
 test('customer HTML rejects direct and cross-site navigations even with a copied menu URL',async t=>{
@@ -229,7 +224,7 @@ test('customer HTML rejects direct and cross-site navigations even with a copied
   assert.equal(f.verifications(),0)
 })
 
-test('only same-origin iframe navigations may frame the unified desk, even after a path change', async t=>{
+test('only same-origin iframe navigations may frame the unified desk, and the route cannot be changed', async t=>{
   const f = await fixture(true)
   t.after(f.close)
   const menu = '?ui_mode=embedded&token=alice&src_url=private&theme=dark'
@@ -254,12 +249,11 @@ test('only same-origin iframe navigations may frame the unified desk, even after
   checkFrame(denied,false)
   const key = await login(f.adminURL,f.password)
   const move = await send(f.adminURL,'desk/entry',key,JSON.stringify({current:'/tickets/admin/',slug:'ops'}))
-  assert.equal(move.status,200)
-  checkFrame(await fetch(f.clientURL+'/ops/',{headers:frame}),true)
-  checkFrame(await fetch(f.clientURL+'/ops/'),false)
+  assert.equal(move.status,404)
+  assert.equal((await fetch(f.clientURL+'/ops/')).status,404)
 })
 
-test('one origin: menu session verifies upstream before serving any cached user data and changing the desk revokes sessions',async t=>{
+test('one origin: menu session verifies upstream before serving any cached user data and entry editing is disabled',async t=>{
   const f=await fixture(true)
   t.after(f.close)
   const a=f.adminURL,c=f.clientURL
@@ -279,16 +273,8 @@ test('one origin: menu session verifies upstream before serving any cached user 
   assert.equal((await send(a,'desk/context','bob')).status,401)
   const key=await login(a,f.password)
   assert.equal((await send(c,'tickets',key)).status,401)
-  const current=(await (await send(a,'desk/entry',key)).json()).path
-  assert.equal(current,'/tickets/admin/')
-  const set=(slug:string)=>send(a,'desk/entry',key,JSON.stringify({slug,current}))
-  for(const name of ['../foo','api','login','assets','bad/path','%2frewrite']) assert.equal((await set(name)).status,400)
-  assert.equal((await set('support-ops')).status,200)
-  assert.equal((await fetch(a+'/')).status,404)
-  assert.equal((await send(a,'desk/context',key)).status,404)
-  const b=c+'/support-ops'
-  assert.equal((await send(b,'desk/context',key)).status,401)
-  assert.equal((await send(b,'desk/context',await login(b,f.password))).status,200)
+  assert.equal((await send(a,'desk/entry',key)).status,404)
+  assert.equal((await send(a,'desk/context',key)).status,200)
   assert.equal((await send(c,'session','bob')).status,200)
 })
 
@@ -376,26 +362,26 @@ test('global and individual limits, IP and user restrictions compose without lea
   assert.equal((await send(c,'desk/rules','alice')).status,403)
 })
 
-test('quota windows use Beijing midnight, enforce cooldown and reply burst, expire bans, and rollback rejected requests',t=>{
-  const store=new Store(':memory:'); t.after(()=>store.db.close())
+test('quota windows use Beijing midnight, enforce cooldown and reply burst, expire bans, and rollback rejected requests',async t=>{
+  const store=await testStore(); t.after(()=>store.db.close())
   const client={id:3,role:'client',email:'',name:'A'} as const
   const input={category:'api',priority:'high',title:'title',text:'details',files:[]} as const
   const now=Date.parse('2026-12-18T23:59:55+08:00')
   const create=(time:number)=>store.create(client,{...input,files:[]},time)
-  store.configure(support,'rules',{kind:'defaults',revision:1,limits:{active:0,daily:2,interval:10,replies:1}},null)
-  const id=create(now)
-  assert.throws(()=>create(now+6000),/cooldown/)
-  assert.equal(store.governance.snapshot(3,'',now+6000).allowance.today,0)
-  create(now+10000)
-  store.change(client,id,'reply',{text:'1',files:[]},now+11000)
-  assert.throws(()=>store.change(client,id,'reply',{text:'2',files:[]},now+12000),/rate/)
-  store.change(client,id,'reply',{text:'3',files:[]},now+71000)
-  store.governance.save(support,{kind:'user',target:'3',expires:now+90000,reason:'short hold',restrictions:['create']},now)
-  assert.throws(()=>create(now+89000),/restricted/)
-  create(now+90000)
-  assert.throws(()=>create(now+100000),/daily/)
-  assert.equal(store.list(support).total,3)
-  assert.equal(store.detail(client,id).messages.length,3)
+  await store.configure(support,'rules',{kind:'defaults',revision:1,limits:{active:0,daily:2,interval:10,replies:1}},null)
+  const id=await create(now)
+  await assert.rejects(()=>create(now+6000),/cooldown/)
+  assert.equal((await store.governance.snapshot(3,'',now+6000)).allowance.today,0)
+  await create(now+10000)
+  await store.change(client,id,'reply',{text:'1',files:[]},now+11000)
+  await assert.rejects(()=>store.change(client,id,'reply',{text:'2',files:[]},now+12000),/rate/)
+  await store.change(client,id,'reply',{text:'3',files:[]},now+71000)
+  await store.governance.save(support,{kind:'user',target:'3',expires:now+90000,reason:'short hold',restrictions:['create']},now)
+  await assert.rejects(()=>create(now+89000),/restricted/)
+  await create(now+90000)
+  await assert.rejects(()=>create(now+100000),/daily/)
+  assert.equal((await store.list(support)).total,3)
+  assert.equal((await store.detail(client,id)).messages.length,3)
 })
 
 test('trusted proxy canonicalizes a single forwarded IP and fails closed for ambiguous sources',()=>{
@@ -407,25 +393,34 @@ test('trusted proxy canonicalizes a single forwarded IP and fails closed for amb
 })
 
 test('notification streams are isolated; one overdue event per wait, SMTP retries without exposing texts or secrets',async t=>{
-  const s=new Store(':memory:'); t.after(()=>s.db.close())
-  const n=new Notifications(s.ops,true)
+  const s=await testStore(); t.after(()=>s.db.close())
+  const n=s.notifications
+  const smtp={host:'smtp.example.org',port:465,user:'mailer',password:'secret-for-test',secure:true,from:'a@example.test'}
+  await n.save(support,{smtp})
+  await n.save(support,{smtp:{...smtp,password:''}})
+  assert.equal((await n.smtp.load()).config.password,smtp.password)
+  assert.ok(!JSON.stringify(await n.state(support)).includes(smtp.password))
+  assert.ok(!JSON.stringify(await s.db.prepare('SELECT * FROM smtp_config').all()).includes(smtp.password))
+  await assert.rejects(()=>n.save({...support,id:2},{smtp}),/forbidden/)
+  await assert.rejects(()=>n.save(support,{smtp:{...smtp,host:'localhost'}}),/smtpInvalid/)
+  await assert.rejects(()=>n.save(support,{smtp:{...smtp,host:'other.example.org',password:''}}),/smtpInvalid/)
   const client={id:1,role:'client',email:'a@example.test',name:'a'} as const
   const now=Date.now()-7200000
-  n.save(support,{enabled:true,recipients:['agent@example.test'],events:['created','answered','overdue']})
-  const id=s.create(client,{title:'customer secret',text:'private body',category:'api',priority:'high',files:[]},now)
-  n.sweep(now+3600000); n.sweep(now+3600100)
-  assert.equal(n.feed(support,'0').items.length,2)
-  s.change(support,id,'reply',{text:'staff text',files:[]},now+3700000)
-  assert.equal(n.feed(client,'0').items.length,1)
-  assert.equal(n.feed({...client,id:2},'0').items.length,0)
-  assert.equal(n.state(support).pending,3)
+  await n.save(support,{enabled:true,recipients:['agent@example.test'],events:['created','answered','overdue']})
+  const id=await s.create(client,{title:'customer secret',text:'private body',category:'api',priority:'high',files:[]},now)
+  await n.sweep(now+3600000); await n.sweep(now+3600100)
+  assert.equal((await n.feed(support,'0')).items.length,2)
+  await s.change(support,id,'reply',{text:'staff text',files:[]},now+3700000)
+  assert.equal((await n.feed(client,'0')).items.length,1)
+  assert.equal((await n.feed({...client,id:2},'0')).items.length,0)
+  assert.equal((await n.state(support)).pending,3)
   await n.deliver(async()=>{throw new Error('SMTP password')},now)
   const sent:string[]=[]
   for(let i=0;i<4;i++) await n.deliver(async x=>{sent.push(x.to);assert.ok(!JSON.stringify(x).includes('private body'))},Date.now())
   assert.deepEqual(sent.sort(),['a@example.test','agent@example.test','agent@example.test'])
-  assert.equal(n.state(support).pending,0)
-  assert.ok(!JSON.stringify(n.state(support)).includes('SMTP password'))
-  assert.throws(()=>n.state(client),/forbidden/)
+  assert.equal((await n.state(support)).pending,0)
+  assert.ok(!JSON.stringify(await n.state(support)).includes('SMTP password'))
+  await assert.rejects(()=>n.state(client),/forbidden/)
 })
 
 test('Sub2API accounts are validated remotely; the user_id hint and upstream admin role grant no rights', async t => {
@@ -452,19 +447,19 @@ test('Sub2API accounts are validated remotely; the user_id hint and upstream adm
   assert.equal((await send(host,'usage','alice')).status,404)
 })
 
-test('diagnostic replies no longer ask for a request ID and custom templates survive upgrades', t => {
-  const store = new Store(':memory:')
+test('diagnostic replies no longer ask for a request ID and custom templates survive upgrades',async t=> {
+  const store = await testStore()
   t.after(() => store.db.close())
-  const read = () => String(store.db.prepare('SELECT body FROM snippets WHERE id=1').get()!.body)
+  const read = async () => String((await store.db.prepare('SELECT body FROM snippets WHERE id=1').get())!.body)
   const write = store.db.prepare('UPDATE snippets SET body=? WHERE id=1')
-  const fresh = read()
+  const fresh = await read()
   assert.doesNotMatch(fresh,/Request ID/i)
-  write.run('您好，请提供出错时间、模型名称与 Request ID，方便我们定位问题。请勿发送密钥或密码。')
-  new Operations(store.db)
-  assert.equal(read(),fresh)
-  write.run('客服自定义回复')
-  new Operations(store.db)
-  assert.equal(read(),'客服自定义回复')
+  await write.run('您好，请提供出错时间、模型名称与 Request ID，方便我们定位问题。请勿发送密钥或密码。')
+  await new Operations(store.db).initialize('qa_owner')
+  assert.equal(await read(),fresh)
+  await write.run('客服自定义回复')
+  await new Operations(store.db).initialize('qa_owner')
+  assert.equal(await read(),'客服自定义回复')
 })
 
 test('two database connections share replies, status transitions and logout invalidation', async t => {
@@ -473,7 +468,7 @@ test('two database connections share replies, status transitions and logout inva
   const ticket: Conversation = await (await send(f.clientURL, 'tickets', 'alice', form())).json()
   const path = 'tickets/' + ticket.id
   assert.equal((await send(f.adminURL, 'login', '', f.password)).status, 400)
-  assert.equal((await send(f.adminURL, 'login', '', 'wrong',{'x-ticket-login':'admin'})).status, 401)
+  assert.equal((await send(f.adminURL, 'login', '', 'wrong',{'x-ticket-login':'qa_owner'})).status, 401)
   const key = await login(f.adminURL,f.password)
   assert.equal((await (await send(f.adminURL, 'tickets?q=alice%40example', key)).json()).total, 1)
   assert.equal((await (await send(f.adminURL, path + '/reply', key, form('Reply'))).json()).status, 'replied')
@@ -492,7 +487,7 @@ test('simultaneous creates and both reopening paths respect the same quota', asy
   const f = await fixture()
   t.after(f.close)
   const create = () => send(f.clientURL, 'tickets', 'alice', form())
-  const results = await Promise.all([create(), create(), create(), create()])
+  const results = await Promise.all([await create(), await create(), await create(), await create()])
   assert.deepEqual(results.map(r => r.status).sort(), [201, 201, 201, 409])
   const ticket = await results.find(r => r.ok)!.json()
   const path = 'tickets/' + ticket.id
@@ -517,7 +512,7 @@ test('bad uploads, forged priorities, empty bodies and brute-force attempts are 
   const tooMany = form()
   for (let i = 0; i < 4; i++) tooMany.append('files', new Blob(['text']), 'test.log')
   assert.equal((await send(f.clientURL, 'tickets', 'alice', tooMany)).status, 413)
-  const wrong = () => send(f.adminURL, 'login', '', 'wrong',{'x-ticket-login':'admin'})
+  const wrong = () => send(f.adminURL, 'login', '', 'wrong',{'x-ticket-login':'qa_owner'})
   for (let i = 0; i < 5; i++) assert.equal((await wrong()).status, 401)
   assert.equal((await wrong()).status, 429)
 })
@@ -633,26 +628,26 @@ test('a stale selection rolls back the whole batch including audit records', asy
   assert.equal((await (await send(h,'tickets?status=closed&export=1',key)).json()).total,2)
 })
 
-test('repeated user messages do not reset a deadline; changing policy preserves the initial report target', t => {
-  const store = new Store(':memory:')
+test('repeated user messages do not reset a deadline; changing policy preserves the initial report target',async t=> {
+  const store = await testStore()
   t.after(() => store.db.close())
   const user = { role: 'client', id: 1, name: 'Alice', email: '' } as const
   const now = Date.now()
-  const id = store.create(user,{ title:'API',category:'api',priority:'high',text:'error',files:[] },now-65*60000)
-  store.change(user,id,'reply',{text:'again',files:[]},now-60000)
-  const overdue = () => store.list(support,new URLSearchParams('view=overdue')).total
-  assert.equal(overdue(),1)
-  store.configure(support,'policy',{ minutes: { high:120,normal:240,low:1440 }, routes:{} },null)
-  assert.equal(overdue(),0)
-  store.change(support,id,'reply',{text:'fixed',files:[]},now)
-  const stats = report(store.db,new URLSearchParams('days=7'))
+  const id = await store.create(user,{ title:'API',category:'api',priority:'high',text:'error',files:[] },now-65*60000)
+  await store.change(user,id,'reply',{text:'again',files:[]},now-60000)
+  const overdue = async () => (await store.list(support,new URLSearchParams('view=overdue'))).total
+  assert.equal(await overdue(),1)
+  await store.configure(support,'policy',{ minutes: { high:120,normal:240,low:1440 }, routes:{} },null)
+  assert.equal(await overdue(),0)
+  await store.change(support,id,'reply',{text:'fixed',files:[]},now)
+  const stats = await report(store.db,new URLSearchParams('days=7'))
   assert.equal(stats.totals.avgMinutes,65)
   assert.equal(stats.totals.onTime,0)
   assert.equal(stats.days.length,7)
 })
 
 test('admin is fail-closed even in preview; unsigned, expired and cross-role requests cannot use a list validator',async t => {
-  const temp = new Store(':memory:')
+  const temp = await testStore()
   t.after(() => temp.db.close())
   assert.throws(() => makeServer(temp,{ role:'admin',demo:support } as never),/登录认证/)
   const f = await fixture()
@@ -708,21 +703,21 @@ test('customer metadata, search and read cursors are private and never update th
   assert.equal((await search('pinned=1')).items[0].version,2)
 })
 
-test('keyset message pages preserve attachment ownership and have no gaps while a reply arrives',t => {
-  const db = new Store(':memory:')
+test('keyset message pages preserve attachment ownership and have no gaps while a reply arrives',async t=> {
+  const db = await testStore()
   t.after(()=>db.db.close())
   const client = { id: 1, name:'demo',email:'',role:'client' } as const
-  const id = db.create(client,{text:'start',title:'API',category:'api',priority:'high',files:[]})
-  for (let i=1; i<=92; i++) db.change(support,id,'reply',{text:String(i),files:[{ name:i+'.log',bytes:Buffer.from('ok') }]})
-  const latest = db.detail(client,id,true)
+  const id = await db.create(client,{text:'start',title:'API',category:'api',priority:'high',files:[]})
+  for (let i=1; i<=92; i++) await db.change(support,id,'reply',{text:String(i),files:[{ name:i+'.log',bytes:Buffer.from('ok') }]})
+  const latest = await db.detail(client,id,true)
   assert.equal(latest.messages.length,40)
   assert.ok(latest.hasMore)
-  db.change(client,id,'reply',{ text:'new',files:[] })
-  const older = db.detail(client,id,true,latest.messages[0].id)
-  const first = db.detail(client,id,true,older.messages[0].id)
+  await db.change(client,id,'reply',{ text:'new',files:[] })
+  const older = await db.detail(client,id,true,latest.messages[0].id)
+  const first = await db.detail(client,id,true,older.messages[0].id)
   assert.equal(first.hasMore,false)
   const combined = [...first.messages,...older.messages,...latest.messages]
-  assert.deepEqual(combined,db.detail(client,id).messages.slice(0,-1))
+  assert.deepEqual(combined,(await db.detail(client,id)).messages.slice(0,-1))
   assert.equal(combined[52].files[0].name,'52.log')
 })
 

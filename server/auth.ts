@@ -2,10 +2,11 @@ import { createHash, createHmac, randomBytes, timingSafeEqual, scrypt } from 'no
 import { promisify } from 'node:util'
 import { isIP, SocketAddress } from 'node:net'
 import type { IncomingMessage } from 'node:http'
-import type { DatabaseSync } from 'node:sqlite'
+import type { Database } from './database.ts'
 import type { Level } from '../shared/desk.ts'
 import { HttpError } from './input.ts'
 import type { Actor } from '../shared/tickets.ts'
+import { deskPath } from './entry.ts'
 
 export const support: Actor = { id: 0, name: '管理员', email: '', role: 'admin', level: 'manager' }
 const digest = (value: string) => createHash('sha256').update(value).digest()
@@ -21,12 +22,18 @@ export class AdminAuth {
   private attempts = new Map<string, { count: number; until: number }>()
   private hash: Buffer
 
-  constructor(password: string) {
+  readonly loginName:string
+  readonly path:string
+  private deviceKey:Buffer
+  constructor(password: string,login:string,slug:string) {
     if (password.trim().length < 16) throw new Error('ADMIN_PASSWORD 必须至少 16 位')
     this.hash = digest(password)
+    this.loginName=login
+    this.path=deskPath(slug)
+    this.deviceKey=createHmac('sha256',this.hash).update(JSON.stringify([login,this.path])).digest()
   }
 
-  async login(password: string, address: string, login: string, db: DatabaseSync) {
+  async login(password: string, address: string, login: string, db: Database) {
     const now = Date.now()
     for (const [ip, entry] of this.attempts) if (entry.until <= now) this.attempts.delete(ip)
     for (const [key, session] of this.sessions) if (session.until <= now) this.sessions.delete(key)
@@ -36,10 +43,10 @@ export class AdminAuth {
     this.attempts.set(address, attempts)
     let actor = support
     let revision = 0
-    if (login === 'admin') {
+    if (login === this.loginName) {
       if (!timingSafeEqual(this.hash, digest(password))) throw new HttpError(401, 'password')
     } else {
-      const row = db.prepare("SELECT * FROM staff WHERE login=? AND enabled=1 AND level IN ('manager','agent')").get(login)
+      const row = await db.prepare("SELECT * FROM staff WHERE id>0 AND login=? AND enabled=1 AND level IN ('manager','agent')").get(login)
       const stored = String(row?.hash || '')
       const hash = await passwordHash(password, stored.split(':')[0] || undefined)
       if (!row || !timingSafeEqual(digest(hash), digest(stored))) throw new HttpError(401, 'password')
@@ -55,53 +62,53 @@ export class AdminAuth {
   // Neither a database fingerprint nor the JS-visible proof authenticates a request
   // without the browser's HttpOnly cookie. Changing ADMIN_PASSWORD invalidates both.
   private fingerprint(cookie: string) {
-    return createHmac('sha256',this.hash).update('device:'+cookie).digest()
+    return createHmac('sha256',this.deviceKey).update('device:'+cookie).digest()
   }
 
   private proof(cookie: string, hostToken: string) {
-    return 'device.' + createHmac('sha256',this.hash).update('proof:'+cookie+':'+hostToken).digest('hex')
+    return 'device.' + createHmac('sha256',this.deviceKey).update('proof:'+cookie+':'+hostToken).digest('hex')
   }
 
-  remember(key: string, db: DatabaseSync, hostUser: number, hostToken: string) {
-    const actor = this.verify(key,db)
+  async remember(key: string, db: Database, hostUser: number, hostToken: string) {
+    const actor = await this.verify(key,db)
     const cookie = randomBytes(32).toString('hex')
     const now = Date.now()
-    db.prepare('DELETE FROM desk_devices WHERE expires<=?').run(now)
-    db.prepare('INSERT INTO desk_devices VALUES(?,?,?,?,?)').run(this.fingerprint(cookie),actor.id,
+    await db.prepare('DELETE FROM desk_devices WHERE expires<=?').run(now)
+    await db.prepare('INSERT INTO desk_devices VALUES(?,?,?,?,?)').run(this.fingerprint(cookie),actor.id,
       this.sessions.get(key)!.revision,hostUser,now + deviceLifetime * 1000)
     this.sessions.delete(key)
     return {cookie,key:this.proof(cookie,hostToken)}
   }
 
-  private device(cookie: string, db: DatabaseSync) {
-    const row = db.prepare(`SELECT d.host_user,s.id,s.name,s.level FROM desk_devices d
+  private async device(cookie: string, db: Database) {
+    const row = await db.prepare(`SELECT d.host_user,s.id,s.name,s.level FROM desk_devices d
       JOIN staff s ON s.id=d.staff_id AND s.enabled=1 AND s.level IN ('manager','agent') AND (s.id=0 OR s.revision=d.revision)
       WHERE d.fingerprint=? AND d.expires>?`).get(this.fingerprint(cookie),Date.now())
     if (!row) throw new HttpError(401,'auth')
     return row
   }
 
-  restore(cookie: string, db: DatabaseSync, hostUser: number, hostToken: string) {
-    if (this.device(cookie,db).host_user !== hostUser) throw new HttpError(401,'auth')
+  async restore(cookie: string, db: Database, hostUser: number, hostToken: string) {
+    if ((await this.device(cookie,db)).host_user !== hostUser) throw new HttpError(401,'auth')
     return this.proof(cookie,hostToken)
   }
 
-  forget(cookie: string, db: DatabaseSync) {
-    if (cookie) db.prepare('DELETE FROM desk_devices WHERE fingerprint=?').run(this.fingerprint(cookie))
+  async forget(cookie: string, db: Database) {
+    if (cookie) await db.prepare('DELETE FROM desk_devices WHERE fingerprint=?').run(this.fingerprint(cookie))
   }
 
-  verify(key: string, db: DatabaseSync, cookie = '', hostToken = ''): Actor {
+  async verify(key: string, db: Database, cookie = '', hostToken = ''): Promise<Actor> {
     if (key.startsWith('device.')) {
       if (!cookie || !timingSafeEqual(digest(key),digest(this.proof(cookie,hostToken)))) throw new HttpError(401,'auth')
-      const row = this.device(cookie,db)
+      const row = await this.device(cookie,db)
       if (row.host_user) {
         if (!hostToken) throw new HttpError(401,'auth')
-        customerSession(db,hostToken,Number(row.host_user)).check()
+        await customerSession(db,hostToken,Number(row.host_user)).check()
       }
       return {id:Number(row.id),role:'admin',name:String(row.name),email:'',level:row.level as Level}
     }
     const session = this.sessions.get(key)
-    if (!session || session.until <= Date.now() || (session.actor.id && !db.prepare(
+    if (!session || session.until <= Date.now() || (session.actor.id && !await db.prepare(
       "SELECT 1 FROM staff WHERE id=? AND revision=? AND enabled=1 AND level IN ('manager','agent')").get(session.actor.id, session.revision))) {
       this.logout(key)
       throw new HttpError(401, 'auth')
@@ -110,7 +117,6 @@ export class AdminAuth {
   }
 
   logout(key: string) { this.sessions.delete(key) }
-  revokeAll() { this.sessions.clear() }
 }
 
 export function normalizeIP(value: string) {
@@ -129,7 +135,7 @@ export function sourceIP(req: IncomingMessage, proxy = '') {
 }
 
 // Call only after /auth/me succeeds. Claims can restrict a session, never grant access.
-export function customerSession(db: DatabaseSync, token: string, userId: number) {
+export function customerSession(db: Database, token: string, userId: number) {
   const parts = token.split('.')
   let scope = 'token:' + token
   const now = Date.now()
@@ -148,15 +154,15 @@ export function customerSession(db: DatabaseSync, token: string, userId: number)
     }
   }
   const hash = digest(`${userId}:${scope}`)
-  function check() {
-    if (until <= Date.now() || db.prepare('SELECT 1 FROM customer_logouts WHERE fingerprint=? AND expires>?').get(hash,Date.now())) {
+  async function check() {
+    if (until <= Date.now() || await db.prepare('SELECT 1 FROM customer_logouts WHERE fingerprint=? AND expires>?').get(hash,Date.now())) {
       throw new HttpError(401, 'auth')
     }
   }
-  function revoke() {
-    db.prepare('DELETE FROM customer_logouts WHERE expires<=?').run(Date.now())
-    db.prepare(`INSERT INTO customer_logouts VALUES(?,?) ON CONFLICT(fingerprint)
-      DO UPDATE SET expires=max(expires,excluded.expires)`).run(hash,until)
+  async function revoke() {
+    await db.prepare('DELETE FROM customer_logouts WHERE expires<=?').run(Date.now())
+    await db.prepare(`INSERT INTO customer_logouts VALUES(?,?) ON CONFLICT(fingerprint)
+      DO UPDATE SET expires=greatest(customer_logouts.expires,excluded.expires)`).run(hash,until)
   }
   return { check, revoke }
 }

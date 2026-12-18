@@ -1,48 +1,44 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { notify } from '../shared/feedback.ts'
-import { ElAlert, ElButton, ElCheckbox, ElCheckboxGroup, ElForm, ElFormItem, ElInput, ElSwitch,
+import { ElAlert, ElButton, ElCheckbox, ElCheckboxGroup, ElForm, ElFormItem, ElInput, ElInputNumber, ElSwitch,
   ElTable, ElTableColumn as Column, ElTabPane, ElTabs, ElTag } from 'element-plus'
 import { Check, Message, RefreshRight } from '@element-plus/icons-vue'
-import { api, dateTime, errorMessage, setSession } from '../shared/browser.ts'
+import { api, dateTime, errorMessage } from '../shared/browser.ts'
 import { events, type MailState } from '../shared/governance.ts'
 import { confirmAction, context, fail, save } from './state.ts'
 import Updates from './Updates.vue'
 const props=defineProps<{refreshId:number}>()
 const ElTableColumn=Column<MailState['items'][number]>
-const tab=ref('entry'), current=ref(''), slug=ref(''), error=ref(''), busy=ref(false), test=ref('')
+const tab=ref('email'), password=ref(''), error=ref(''), busy=ref(false), test=ref('')
 const data=ref<MailState>()
 const recipients=ref('')
-const prefix=new URL('../',location.href)
-const savedSlug=computed(()=>current.value.split('/').at(-2) || '')
-const changed=computed(()=>!!current.value && slug.value!==savedSlug.value)
 const statuses:Record<string,string>={sent:'已投递',pending:'待发送',failed:'失败',cancelled:'已取消'}
 let seq=0
 async function load() {
   const id=++seq
   try {
-    const [address,state]=await Promise.all([api<{path:string}>('desk/entry'),api<MailState>('desk/mail')])
+    const state=await api<MailState>('desk/mail')
     if (id!==seq) return
-    current.value=address.path
-    slug.value=savedSlug.value
+    password.value=''
     data.value=state
     recipients.value=state.recipients.join(', ')
     error.value=''
   } catch(e) { error.value=errorMessage(e) }
 }
 watch(()=>props.refreshId,load,{immediate:true})
-async function move() {
-  if (busy.value || !changed.value) return
-  const next=slug.value
-  if (!/^[a-z][a-z0-9_-]{2,47}$/.test(next)) return notify(errorMessage('entryInvalid'),'warning')
+async function smtp(reset=false) {
+  const config=data.value?.smtp
+  if (busy.value || !config) return
   busy.value=true
   try {
-    const destination=new URL(next+'/',prefix).href
-    if (!await confirmAction('确认更改管理入口',`新地址：${destination} 。旧入口立即失效，所有后台账号需要重新登录。`,true,'更改并重新登录')) return
-    await api('desk/entry',JSON.stringify({current:current.value,slug:next}))
-    setSession('')
-    location.replace(destination)
-  } catch(e) {if(e instanceof Error) fail(e)} finally {busy.value=false}
+    if(reset && !await confirmAction('移除 SMTP 配置','删除已保存的授权码并恢复环境配置？',true,'移除'))return
+    const {host,port,secure,user,from}=config
+    await save('mail',{smtp:reset?null:{host,port,secure,user,from,password:password.value}})
+    password.value=''
+    notify(reset?'已恢复环境配置':'SMTP 配置已保存','success')
+    await load()
+  } catch(e) {fail(e)} finally {busy.value=false}
 }
 async function mail(payload?:object) {
   if (!data.value || busy.value) return
@@ -63,21 +59,30 @@ async function mail(payload?:object) {
   <div class="page-title"><h1>系统设置</h1></div>
   <ElAlert v-if="error" type="error" :title="error" show-icon :closable="false" />
   <ElTabs v-model="tab">
-    <ElTabPane name="entry" label="管理入口">
-      <ElForm label-position="top" class="options" @submit.prevent="move">
-        <ElFormItem label="管理端地址"><ElInput v-model.trim="slug" maxlength="48" aria-label="管理端路径" :disabled="busy || !current" /></ElFormItem>
-        <ElButton native-type="submit" type="primary" :icon="Check" :disabled="!changed" :loading="busy">保存入口</ElButton>
-      </ElForm>
-    </ElTabPane>
     <ElTabPane name="email" label="邮件提醒">
       <ElForm v-if="data" class="options" label-position="top" :disabled="busy" @submit.prevent>
         <div class="tools"><ElSwitch v-model="data.enabled" active-text="启用邮件提醒" :disabled="!data.configured && !data.enabled" />
-          <ElTag :type="data.configured?'success':'info'">{{ data.configured?'SMTP 已配置':'SMTP 未配置' }}</ElTag></div>
+          <ElTag :type="data.configured?'success':'warning'">{{ data.configured?'SMTP 已配置':'SMTP 未配置' }}</ElTag>
+          <ElButton v-if="data.smtp" link type="primary" @click="tab='smtp'">配置 SMTP</ElButton></div>
         <ElFormItem label="客服收件人"><ElInput v-model="recipients" placeholder="最多 10 个邮箱，以逗号分隔" maxlength="2540" /></ElFormItem>
         <ElFormItem label="通知客服"><ElCheckboxGroup v-model="data.events"><ElCheckbox v-for="k in (['created','followup','reopened','overdue'] as const)" :key="k" :value="k">{{ events[k] }}</ElCheckbox></ElCheckboxGroup></ElFormItem>
         <ElFormItem label="通知工单提交人"><ElCheckboxGroup v-model="data.events"><ElCheckbox value="answered">客服回复</ElCheckbox><ElCheckbox value="closed">客服关闭</ElCheckbox></ElCheckboxGroup></ElFormItem>
         <ElButton :icon="Check" type="primary" @click="mail()">保存邮件设置</ElButton>
         <ElFormItem label="测试收件人" class="test-mail"><ElInput v-model.trim="test" placeholder="测试邮箱" maxlength="254"><template #append><ElButton :icon="Message" :disabled="!data.configured || !test" @click="mail({test:true,to:test})">发送测试</ElButton></template></ElInput></ElFormItem>
+      </ElForm>
+    </ElTabPane>
+    <ElTabPane v-if="data?.smtp" name="smtp" label="SMTP 服务">
+      <ElForm class="options" :disabled="busy" label-position="top" @submit.prevent="smtp()">
+        <ElFormItem label="SMTP 服务器"><ElInput v-model.trim="data.smtp.host" placeholder="smtp.example.com" maxlength="253" /></ElFormItem>
+        <div class="tools">
+          <ElFormItem label="端口"><ElInputNumber v-model="data.smtp.port" :controls="false" :precision="0" :min="1" :max="65535" @change="v=>data?.smtp && (data.smtp.secure=v===465)" /></ElFormItem>
+          <ElFormItem label="加密方式"><ElSwitch v-model="data.smtp.secure" active-text="TLS" inactive-text="STARTTLS" /></ElFormItem>
+        </div>
+        <ElFormItem label="发件邮箱"><ElInput v-model.trim="data.smtp.from" placeholder="support@example.com" maxlength="254" /></ElFormItem>
+        <ElFormItem label="SMTP 用户名"><ElInput v-model.trim="data.smtp.user" autocomplete="off" maxlength="254" /></ElFormItem>
+        <ElFormItem label="SMTP 授权码"><ElInput v-model="password" autocomplete="new-password" type="password" show-password :placeholder="data.smtp.hasPassword?'已保存，留空保留原值':'授权码或应用专用密码'" maxlength="1024" /></ElFormItem>
+        <ElButton type="primary" :icon="Check" native-type="submit" :loading="busy">保存 SMTP</ElButton>
+        <ElButton v-if="data.smtp.source==='database'" type="danger" plain @click="smtp(true)">移除配置</ElButton>
       </ElForm>
     </ElTabPane>
     <ElTabPane name="log" label="投递记录">
