@@ -37,7 +37,7 @@ export async function fixture(unified=false) {
       if (key === 'expired') return void res.end(JSON.stringify({code:401,data:{id:1,status:'active'}}))
       if (key === 'other') return void res.end(JSON.stringify({code:1,data:{id:1,status:'active'}}))
     }
-    if (!key || revoked.has(key) || (key !== 'alice' && key !== 'bob' && key !== 'disabled')) {
+    if (!key || revoked.has(key) || !['alice','alice-renewed','bob','disabled'].includes(key)) {
       res.writeHead(401).end('{}')
       return
     }

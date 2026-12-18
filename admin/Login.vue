@@ -27,7 +27,7 @@ async function submit() {
   <main class="login">
     <ElForm label-position="top" size="large" @submit.prevent="submit">
       <h1><ElIcon color="var(--el-color-primary)"><Headset /></ElIcon> 工单系统</h1>
-      <ElFormItem label="登录账号"><ElInput v-model="login" placeholder="请输入登录账号" autocomplete="off" maxlength="48" :prefix-icon="User" /></ElFormItem>
+      <ElFormItem label="登录账号"><ElInput v-model="login" placeholder="请输入登录账号" autocomplete="username" maxlength="48" :prefix-icon="User" /></ElFormItem>
       <ElFormItem label="管理密码"><ElInput v-model="password" type="password" placeholder="请输入管理密码" autocomplete="current-password" :prefix-icon="Lock" show-password /></ElFormItem>
       <div v-if="canRemember" class="remember">
         <ElCheckbox v-model="remember" :disabled="busy" aria-describedby="device-term">记住密码</ElCheckbox>

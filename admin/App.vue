@@ -8,7 +8,7 @@ import { Tickets, Timer, ChatLineSquare, Headset, Guide, User, List, Setting, Sw
 import { useNotices } from '../shared/notifications.ts'
 import { clearFeedback, notify } from '../shared/feedback.ts'
 import { levels, type Context } from '../shared/desk.ts'
-import { api, authorized, embedded, restoreDesk, verifying, setSession, errorMessage } from '../shared/browser.ts'
+import { api, authorized, embedded, restoreDesk, verifying, signOut, errorMessage } from '../shared/browser.ts'
 import { context, counts, fail, manager } from './state.ts'
 import Login from './Login.vue'
 
@@ -65,8 +65,7 @@ async function logout() {
   if (exiting.value) return
   exiting.value = true
   try {
-    await api('logout','')
-    setSession('')
+    await signOut()
   } catch (e) { if (authorized.value) fail(e) }
   finally { exiting.value = false }
 }

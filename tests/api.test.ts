@@ -143,6 +143,36 @@ test('remembered device needs its cookie, the verified menu identity and a valid
   assert.equal((await send(a,'desk/context',key,undefined,standalone)).status,401)
 })
 
+test('one device works in both desk entry points, never without the original verified Sub2API user',async t=>{
+  const f=await fixture(true)
+  t.after(f.close)
+  const a=f.adminURL
+  const same={'sec-fetch-site':'same-origin','x-ticket-host-token':'alice'}
+  const frame={...same,'x-ticket-embedded':'1'}
+  const restore=async (headers:Record<string,string>)=>(await (await send(a,'restore','','',headers)).json()).key
+  for (const [from,to] of [[same,frame],[frame,same]]) {
+    const login=await send(a,'login','',f.password,{...from,'x-ticket-remember':'1','x-ticket-login':'admin'})
+    assert.equal(login.status,200)
+    const cookie=login.headers.get('set-cookie')!.split(';')[0]
+    assert.match(cookie,/^ticket_desk=/)
+    const {key}=await login.json()
+    assert.equal(await restore({...to,cookie}),key)
+    assert.equal(await restore({...to,cookie:cookie.replace('ticket_desk','ticket_menu')}),key)
+    const renewed={...to,cookie,'x-ticket-host-token':'alice-renewed'}
+    const proof=await restore(renewed)
+    assert.ok(proof && proof!==key)
+    assert.equal((await send(a,'desk/context',proof,undefined,renewed)).status,200)
+    for (const host of ['','bob','expired','disabled']) {
+      const other={...to,cookie,'x-ticket-host-token':host}
+      assert.equal(await restore(other),'')
+      assert.equal((await send(a,'desk/context',key,undefined,other)).status,401)
+    }
+    assert.equal((await send(a,'restore','','',{...renewed,origin:'null'})).status,403)
+    assert.equal((await send(a,'logout',proof,'',renewed)).status,200)
+    assert.equal(await restore({...from,cookie}),'')
+  }
+})
+
 test('device recovery survives service restarts but not expiry, staff edits, retired roles or password rotation',async t=>{
   const store=new Store(':memory:')
   t.after(()=>store.db.close())

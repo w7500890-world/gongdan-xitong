@@ -13,6 +13,7 @@ const customer = !admin && !demo
 let userHint = customer ? params.get('user_id') : null
 const authError = ref('')
 const hasMenuToken = params.has('token')
+let menuCredential = admin && embedded && params.getAll('token').length===1 ? params.get('token') || '' : ''
 let token = customer ? params.get('token') || '' : ''
 if (customer && (params.getAll('token').length > 1 || params.getAll('user_id').length > 1 || (hasMenuToken && !token))) {
   authError.value = 'auth'
@@ -28,24 +29,35 @@ initAppearance(params, admin, embedded)
 function storedToken() {
   try { return localStorage.getItem('auth_token') || '' } catch { return '' }
 }
-if (admin && embedded) {
-  // Same-origin frames share the tab's sessionStorage. Keep desk credentials in
-  // this frame only, never inheriting a standalone login or another menu user's.
-  window.addEventListener('pagehide', () => setSession(''))
+const hostCredential = () => storedToken() || menuCredential
+export const canRemember = ref(admin && window.isSecureContext && (!embedded || !!hostCredential()))
+const deskEvents = admin && typeof BroadcastChannel!=='undefined' ? new BroadcastChannel('tickets.desk:'+location.pathname) : null
+if (admin) {
+  // A temporary login stays in its tab. Only an opted-in, server-verified
+  // device can be restored in both the menu and a standalone tab.
+  if (!embedded) {
+    try { token = sessionStorage.getItem(sessionKey) || '' } catch { /* memory only */ }
+  }
+  if (storedToken()) menuCredential = ''
+  window.addEventListener('pagehide', () => { if (embedded || token.startsWith('device.')) setSession('') })
+  window.addEventListener('pageshow', e => { if (e.persisted) void restoreDesk() })
   window.addEventListener('storage', e => {
     if (e.storageArea === localStorage && (e.key === null || e.key === 'auth_token')) {
+      menuCredential = ''
+      canRemember.value = window.isSecureContext && (!embedded || !!hostCredential())
       setSession('')
       if (e.newValue) void restoreDesk()
     }
   })
-} else if (admin) {
-  try { token = sessionStorage.getItem(sessionKey) || '' } catch { /* memory only */ }
+  deskEvents?.addEventListener('message', e => {
+    if (e.data==='logout') setSession('')
+    if (e.data==='remember') { setSession(''); void restoreDesk() }
+  })
 } else if (customer && !hasMenuToken && !authError.value) {
   token = storedToken()
 }
 
 export const authorized = ref(demo || (admin && !!token))
-export const canRemember = admin && window.isSecureContext && (!embedded || !!storedToken())
 export const verifying = ref(customer && !!token)
 export const retryAuth = ref(false)
 let revision = 0
@@ -96,7 +108,7 @@ export function setSession(key: string) {
 }
 
 export async function restoreDesk() {
-  if (!canRemember || authorized.value) return
+  if (!canRemember.value || authorized.value) return
   const start = revision
   verifying.value = true
   try {
@@ -110,7 +122,20 @@ export async function signIn(login:string, password:string, remember:boolean) {
   const start = revision
   const res = await request('login',password,undefined,{login,remember})
   const {key} = await res.json()
-  if (start===revision) setSession(key)
+  if (start===revision) {
+    setSession(key)
+    if (remember) {
+      try { sessionStorage.removeItem(sessionKey) } catch { /* memory only */ }
+      deskEvents?.postMessage('remember')
+    }
+  }
+}
+
+export async function signOut() {
+  const remembered = token.startsWith('device.')
+  await api('logout','')
+  setSession('')
+  if (remembered) deskEvents?.postMessage('logout')
 }
 
 const errors = computed<Record<string, string>>(() => ({
@@ -158,9 +183,10 @@ async function request(path: string, body?: FormData | string, version?: number,
   if (userHint !== null) headers.set('X-Ticket-Expected-User', /^\d{1,16}$/.test(userHint) ? userHint : 'invalid')
   if (login) headers.set('X-Ticket-Login', login)
   if (remember) headers.set('X-Ticket-Remember','1')
-  if (admin && embedded) {
-    headers.set('X-Ticket-Embedded','1')
-    if (remember || path==='restore' || token.startsWith('device.')) headers.set('X-Ticket-Host-Token',storedToken())
+  if (admin && embedded) headers.set('X-Ticket-Embedded','1')
+  if (admin && (remember || path==='restore' || token.startsWith('device.'))) {
+    const host = hostCredential()
+    if (host) headers.set('X-Ticket-Host-Token',host)
   }
   if (etag) headers.set('If-None-Match',etag)
   if (token) headers.set('Authorization', 'Bearer ' + token)

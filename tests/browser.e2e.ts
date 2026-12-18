@@ -213,6 +213,42 @@ test('toolbar notification preference is scoped to account and a staff reply sen
   await expect(bell).toHaveAttribute('aria-pressed','false')
 })
 
+test('remembered desk shares the menu and direct URL in both directions and locks on identity change',async t=>{
+  const f=await fixture(true)
+  t.after(f.close)
+  const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'})
+  t.after(()=>browser.close())
+  const ctx=await browser.newContext()
+  const menu=await ctx.newPage(),tab=await ctx.newPage()
+  const parent=new URL('/custom/desk',f.clientURL).href
+  await menu.route(parent,r=>r.fulfill({contentType:'text/html',body:`<iframe width="1024" height="650" src="${f.adminURL}/?ui_mode=embedded&token=alice"></iframe>`}))
+  await menu.goto(f.clientURL+'/healthz')
+  const switchTo=(id:string)=>menu.evaluate(id=>localStorage.setItem('auth_token',id),id)
+  await switchTo('alice')
+  const frame=menu.frameLocator('iframe')
+  for(const fromMenu of [true,false]){
+    const from=fromMenu?frame:tab,other=fromMenu?tab:frame
+    if(fromMenu)await menu.goto(parent)
+    else await tab.goto(f.adminURL)
+    await from.getByLabel('登录账号').fill('admin')
+    await from.getByLabel('管理密码').fill(f.password)
+    await from.getByText('记住密码',{exact:true}).click()
+    await from.getByText('登录后台').click()
+    await expect(from.locator('.console .tickets')).toBeVisible()
+    if(fromMenu)await tab.goto(f.adminURL)
+    else await menu.goto(parent)
+    await expect(other.locator('.console .tickets')).toBeVisible()
+    await switchTo('bob')
+    for(const view of [tab,frame])await expect(view.getByLabel('管理密码')).toHaveValue('')
+    await switchTo('alice-renewed')
+    for(const view of [tab,frame])await expect(view.locator('.console .tickets')).toBeVisible()
+    await other.getByLabel('退出登录').click()
+    for(const view of [tab,frame])await expect(view.getByLabel('登录账号')).toHaveValue('')
+    expect((await ctx.cookies()).some(c=>c.name.startsWith('ticket_'))).toBe(false)
+    await switchTo('alice')
+  }
+})
+
 test('desk menu accepts a same-origin frame but not a standalone session, a host login or another origin', async t=>{
   const f = await fixture(true)
   t.after(f.close)
