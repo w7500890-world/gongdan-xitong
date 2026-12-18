@@ -18,9 +18,10 @@
 docker version
 docker compose version
 docker compose up --help | grep -- --wait
-umask 077
 git clone https://github.com/w7500890-world/gongdan-xitong.git
 cd gongdan-xitong
+chmod 644 deploy/init-postgres.sql
+umask 077
 git rev-parse HEAD
 ```
 
@@ -34,7 +35,7 @@ git rev-parse HEAD
 npm run setup  # Node.js 24.12+，已有 .env 请手动补充变量
 ```
 
-在受控终端编辑 `.env`。每套环境使用独立密码，留意 Shell 中同名变量会优先于环境文件。不要把展开的 `docker compose config`、完整 `docker inspect` 或 `.env` 粘贴到日志中。
+在受控终端编辑 `.env`。每套环境使用独立密码，留意 Shell 中同名变量会优先于环境文件。不要把展开的 `docker compose config`、完整 `docker inspect` 或 `.env` 粘贴到日志中。初始化 SQL 不含明文凭据，需允许容器内的 PostgreSQL 用户读取。环境文件仍应仅部署账号可读。
 
 | 变量 | 说明 |
 | --- | --- |
